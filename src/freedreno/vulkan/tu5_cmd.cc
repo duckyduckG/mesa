@@ -427,7 +427,13 @@ tu5_emit_dyn_input_attachment_desc(struct tu_cs *cs,
                                      uint32_t att_slot,
                                      bool is_stencil)
 {
-   static const uint32_t zero_tex[12] = {};
+   uint64_t dummy_va = cmd->device->global_bo->iova;
+   uint32_t zero_tex[12] = {
+      0, 0, 0, 0,
+      static_cast<uint32_t>(dummy_va & ~0x3full),
+      static_cast<uint32_t>(dummy_va >> 32) & 0x1ffffu,
+      0, 0, 0, 0, 0, 0,
+   };
    const struct tu_subpass *subpass = cmd->state.subpass;
    if (!subpass || !cmd->state.attachments || att_slot >= subpass->input_count) {
       tu_cs_emit_array(cs, zero_tex, 12);
@@ -590,9 +596,25 @@ tu5_emit_stage_tex_and_samp(const struct tu_cmd_buffer *cmd,
                      CP_LOAD_STATE4_1_STATE_TYPE(ST4_CONSTANTS));
       tu_cs_emit(cs, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0));
       if (desc) {
-         tu_cs_emit_array(cs, desc, 12);
+         uint32_t d[12];
+         memcpy(d, desc, sizeof(d));
+         uint64_t addr = (static_cast<uint64_t>(d[5] & 0x1ffffu) << 32) |
+                         (d[4] & ~0x3fu);
+         if (addr == 0) {
+            uint64_t dummy_va = cmd->device->global_bo->iova;
+            d[4] = (d[4] & 0x3fu) | static_cast<uint32_t>(dummy_va & ~0x3full);
+            d[5] = (d[5] & ~0x1ffffu) |
+                   (static_cast<uint32_t>(dummy_va >> 32) & 0x1ffffu);
+         }
+         tu_cs_emit_array(cs, d, 12);
       } else {
-         static const uint32_t zero_tex[12] = {};
+         uint64_t dummy_va = cmd->device->global_bo->iova;
+         uint32_t zero_tex[12] = {
+            0, 0, 0, 0,
+            static_cast<uint32_t>(dummy_va & ~0x3full),
+            static_cast<uint32_t>(dummy_va >> 32) & 0x1ffffu,
+            0, 0, 0, 0, 0, 0,
+         };
          tu_cs_emit_array(cs, zero_tex, 12);
       }
    }
@@ -902,15 +924,19 @@ tu5_emit_vertex_buffers(struct tu_cmd_buffer *cmd)
                        (unsigned long long)vb_base, size, stride, binding->stride, instanced ? 1u : 0u);
          }
       } else {
+         uint64_t dummy_va = cmd->device->global_bo->iova;
          tu_cs_emit_pkt4(&cs, REG_A5XX_VFD_FETCH(loc), 4);
-         tu_cs_emit(&cs, 0);
-         tu_cs_emit(&cs, 0);
+         tu_cs_emit_qw(&cs, dummy_va);
          tu_cs_emit(&cs, 0);
          tu_cs_emit(&cs, 0);
 
          tu_cs_emit_pkt4(&cs, REG_A5XX_VFD_DECODE(loc), 2);
-         tu_cs_emit(&cs, 0);
-         tu_cs_emit(&cs, 0);
+         tu_cs_emit(&cs,
+                    A5XX_VFD_DECODE_INSTR_IDX(loc) |
+                    A5XX_VFD_DECODE_INSTR_FORMAT(VFMT5_32_32_32_32_FLOAT) |
+                    A5XX_VFD_DECODE_INSTR_UNK30 |
+                    A5XX_VFD_DECODE_INSTR_FLOAT);
+         tu_cs_emit(&cs, 1);
 
          if (tu_dbg_log_enabled()) {
             tu_dbg_log("A5_VFD loc=%u/%u INVALID vi=%p valid=0x%x",
@@ -1010,10 +1036,20 @@ tu5_emit_fs_output_cntl(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
    }
 
    bool dual = fs && fs->dual_src_blend;
+   uint32_t rp_mrts = cmd->state.vk_rp.color_attachment_count;
+   if (cmd->state.subpass) {
+      uint32_t active_mrts = 0;
+      for (uint32_t i = 0; i < cmd->state.subpass->color_count; i++) {
+         uint32_t a = cmd->state.subpass->color_attachments[i].attachment;
+         if (a != VK_ATTACHMENT_UNUSED)
+            active_mrts = i + 1;
+      }
+      rp_mrts = active_mrts;
+   }
    uint32_t nr =
       cmd->vk.dynamic_graphics_state.rs.rasterizer_discard_enable
          ? 0
-         : (dual ? 2 : cmd->state.vk_rp.color_attachment_count);
+         : (dual ? 2 : rp_mrts);
 
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_FS_OUTPUT_CNTL, 1);
    tu_cs_emit(cs, A5XX_RB_FS_OUTPUT_CNTL_MRT(nr) |
@@ -1354,9 +1390,10 @@ tu5_emit_zs(struct tu_cmd_buffer *cmd,
 {
    const uint32_t a = subpass->depth_stencil_attachment.attachment;
    if (a == VK_ATTACHMENT_UNUSED) {
+      uint64_t dummy_va = cmd->device->global_bo->iova;
       tu_cs_emit_pkt4(cs, REG_A5XX_RB_DEPTH_BUFFER_INFO, 5);
       tu_cs_emit(cs, A5XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT(DEPTH5_NONE));
-      tu_cs_emit_qw(cs, 0);
+      tu_cs_emit_qw(cs, dummy_va);
       tu_cs_emit(cs, 0);
       tu_cs_emit(cs, 0);
 
@@ -1367,7 +1404,10 @@ tu5_emit_zs(struct tu_cmd_buffer *cmd,
       tu_cs_emit_qw(cs, 0);
       tu_cs_emit(cs, 0);
 
-      tu_cs_emit_pkt4(cs, REG_A5XX_RB_STENCIL_INFO, 1);
+      tu_cs_emit_pkt4(cs, REG_A5XX_RB_STENCIL_INFO, 5);
+      tu_cs_emit(cs, 0);
+      tu_cs_emit_qw(cs, dummy_va);
+      tu_cs_emit(cs, 0);
       tu_cs_emit(cs, 0);
       return;
    }
@@ -1506,14 +1546,15 @@ tu5_emit_mrt(struct tu_cmd_buffer *cmd,
       if (i >= MAX_RTS)
          break;
 
+      uint64_t dummy_va = cmd->device->global_bo->iova;
       tu_cs_emit_pkt4(cs, REG_A5XX_RB_MRT_BUF_INFO(i), 5);
+      tu_cs_emit(cs, A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(RB5_NONE));
       tu_cs_emit(cs, 0);
       tu_cs_emit(cs, 0);
-      tu_cs_emit(cs, 0);
-      tu_cs_emit_qw(cs, 0);
+      tu_cs_emit_qw(cs, dummy_va);
 
       tu_cs_emit_pkt4(cs, REG_A5XX_SP_FS_MRT_REG(i), 1);
-      tu_cs_emit(cs, 0);
+      tu_cs_emit(cs, A5XX_SP_FS_MRT_REG_COLOR_FORMAT(RB5_NONE));
    }
 }
 

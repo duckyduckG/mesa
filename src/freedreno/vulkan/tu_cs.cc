@@ -484,7 +484,7 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
          *cs->cond_dwords[i] = cs->cur - cs->cond_dwords[i] - 1;
 
          /* space for CP_COND_REG_EXEC in next bo */
-         reserved_size += 3;
+         reserved_size += cs->cond_bool_iova[i] ? 7 : 3;
       }
 
       /* switch to a new BO */
@@ -501,13 +501,22 @@ tu_cs_reserve_space(struct tu_cs *cs, uint32_t reserved_size)
 
       /* Re-emit CP_COND_REG_EXECs */
       for (uint32_t i = 0; i < cs->cond_stack_depth; i++) {
-         tu_cs_emit_pkt7(cs, CP_COND_REG_EXEC, 2);
-         tu_cs_emit(cs, cs->cond_flags[i]);
+         if (cs->cond_bool_iova[i]) {
+            tu_cs_emit_pkt7(cs, CP_COND_EXEC, 6);
+            tu_cs_emit_qw(cs, cs->cond_bool_iova[i]);
+            tu_cs_emit_qw(cs, cs->cond_bool_iova[i]);
+            tu_cs_emit(cs, 2);
+            cs->cond_dwords[i] = cs->cur;
+            tu_cs_emit(cs, 0);
+         } else {
+            tu_cs_emit_pkt7(cs, CP_COND_REG_EXEC, 2);
+            tu_cs_emit(cs, cs->cond_flags[i]);
 
-         cs->cond_dwords[i] = cs->cur;
+            cs->cond_dwords[i] = cs->cur;
 
-         /* Emit dummy DWORD field here */
-         tu_cs_emit(cs, RENDER_MODE_CP_COND_REG_EXEC_1_DWORDS(0));
+            /* Emit dummy DWORD field here */
+            tu_cs_emit(cs, RENDER_MODE_CP_COND_REG_EXEC_1_DWORDS(0));
+         }
       }
 
       /* Double the size for the next bo. */

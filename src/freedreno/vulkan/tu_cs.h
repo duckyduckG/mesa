@@ -133,6 +133,7 @@ struct tu_cs
    /* state for cond_exec_start/cond_exec_end */
    uint32_t cond_stack_depth;
    uint32_t cond_flags[TU_COND_EXEC_STACK_SIZE];
+   uint64_t cond_bool_iova[TU_COND_EXEC_STACK_SIZE];
    uint32_t *cond_dwords[TU_COND_EXEC_STACK_SIZE];
 
    uint32_t breadcrumb_emit_after;
@@ -692,6 +693,7 @@ tu5_cond_exec_start(struct tu_cs *cs, uint64_t bool_iova)
    tu_cs_emit(cs, 2);            /* ACTIVE_TIMESTAMP: (2 - 1) < 0x80000000 */
 
    cs->cond_flags[cs->cond_stack_depth] = 0;
+   cs->cond_bool_iova[cs->cond_stack_depth] = bool_iova;
    cs->cond_dwords[cs->cond_stack_depth] = cs->cur;
    tu_cs_emit(cs, 0);
 
@@ -704,6 +706,7 @@ tu5_cond_exec_end(struct tu_cs *cs)
    assert(cs->cond_stack_depth > 0);
    cs->cond_stack_depth--;
 
+   cs->cond_bool_iova[cs->cond_stack_depth] = 0;
    uint32_t cond_len = cs->cur - cs->cond_dwords[cs->cond_stack_depth] - 1;
    if (cond_len) {
       *cs->cond_dwords[cs->cond_stack_depth] = cond_len;
