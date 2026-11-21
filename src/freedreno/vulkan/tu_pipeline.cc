@@ -2313,7 +2313,7 @@ tu_pipeline_builder_parse_layout(struct tu_pipeline_builder *builder,
          struct tu_graphics_lib_pipeline *library = builder->libraries[i];
          builder->layout.num_sets = MAX2(builder->layout.num_sets,
                                          library->num_sets);
-         assert(builder->layout.num_sets <= builder->device->physical_device->usable_sets);
+         assert(builder->layout.num_sets <= MAX_SETS);
          for (unsigned j = 0; j < library->num_sets; j++) {
             builder->layout.set[j].layout = library->layouts[j];
          }

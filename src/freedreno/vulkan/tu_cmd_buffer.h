@@ -57,8 +57,10 @@ struct tu_descriptor_state
    struct tu_descriptor_set push_set;
    uint32_t dynamic_descriptors[MAX_DYNAMIC_BUFFERS_SIZE];
    uint64_t set_iova[MAX_SETS];
+   uint32_t set_sizes[MAX_SETS];
    uint32_t max_sets_bound;
    uint32_t max_dynamic_offset_size;
+   bool has_reserved_set;
 };
 
 enum tu_cmd_dirty_bits

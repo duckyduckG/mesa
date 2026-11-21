@@ -5040,25 +5040,33 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
       tu_get_descriptors_state(cmd, bind_point);
    uint32_t sp_bindless_base_reg, hlsq_bindless_base_reg;
    struct tu_cs *cs, state_cs;
+   uint32_t max_hw_sets =
+      cmd->device->physical_device->reserved_set_idx >= 0
+         ? (uint32_t)cmd->device->physical_device->reserved_set_idx
+         : cmd->device->physical_device->info->props.max_sets;
+   uint32_t emit_sets = MIN2(descriptors_state->max_sets_bound, max_hw_sets);
+   bool has_reserved_set =
+      descriptors_state->max_dynamic_offset_size > 0 ||
+      descriptors_state->has_reserved_set;
 
    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
       sp_bindless_base_reg = __SP_GFX_BINDLESS_BASE_DESCRIPTOR<CHIP>(0, {}).reg;
       hlsq_bindless_base_reg = REG_A6XX_HLSQ_BINDLESS_BASE(0);
 
-      unsigned bindless_pkt_size = descriptors_state->max_sets_bound ?
-         1 + 2 * descriptors_state->max_sets_bound :
+      unsigned bindless_pkt_size = emit_sets ?
+         1 + 2 * emit_sets :
          0;
 
       if (CHIP == A6XX) {
          cmd->state.desc_sets =
             tu_cs_draw_state(&cmd->sub_cs, &state_cs,
                              2 + 2 * bindless_pkt_size +
-                             (descriptors_state->max_dynamic_offset_size ? 6 : 0));
+                             (has_reserved_set ? 6 : 0));
       } else {
          cmd->state.desc_sets =
             tu_cs_draw_state(&cmd->sub_cs, &state_cs,
                              2 + bindless_pkt_size +
-                             (descriptors_state->max_dynamic_offset_size ? 3 : 0));
+                             (has_reserved_set ? 3 : 0));
       }
       cs = &state_cs;
    } else {
@@ -5070,19 +5078,19 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
       cs = &cmd->cs;
    }
 
-   if (descriptors_state->max_sets_bound > 0) {
-      tu_cs_emit_pkt4(cs, sp_bindless_base_reg, 2 * descriptors_state->max_sets_bound);
+   if (emit_sets > 0) {
+      tu_cs_emit_pkt4(cs, sp_bindless_base_reg, 2 * emit_sets);
       tu_cs_emit_array(cs, reinterpret_cast<const uint32_t*>(descriptors_state->set_iova),
-                       2 * descriptors_state->max_sets_bound);
+                       2 * emit_sets);
       if (CHIP == A6XX) {
-         tu_cs_emit_pkt4(cs, hlsq_bindless_base_reg, 2 * descriptors_state->max_sets_bound);
+         tu_cs_emit_pkt4(cs, hlsq_bindless_base_reg, 2 * emit_sets);
          tu_cs_emit_array(cs, reinterpret_cast<const uint32_t*>(descriptors_state->set_iova),
-                          2 * descriptors_state->max_sets_bound);
+                          2 * emit_sets);
       }
    }
 
    /* Dynamic descriptors get the reserved descriptor set. */
-   if (descriptors_state->max_dynamic_offset_size) {
+   if (has_reserved_set) {
       int reserved_set_idx = cmd->device->physical_device->reserved_set_idx;
       assert(reserved_set_idx >= 0); /* reserved set must be bound */
 
@@ -5142,6 +5150,11 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
    descriptors_state->max_sets_bound =
       MAX2(descriptors_state->max_sets_bound,
            info->firstSet + info->descriptorSetCount);
+
+   for (unsigned s = 0; s < layout->num_sets; s++) {
+      if (layout->set[s].layout)
+         descriptors_state->set_sizes[s] = layout->set[s].layout->size;
+   }
 
    unsigned dynamic_offset_offset = 0;
    for (unsigned i = 0; i < info->firstSet; i++) {
@@ -5291,24 +5304,73 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
    if (dynamic_offset_offset) {
       descriptors_state->max_dynamic_offset_size =
          MAX2(descriptors_state->max_dynamic_offset_size, dynamic_offset_offset);
+   }
 
-      /* allocate and fill out dynamic descriptor set */
+   uint32_t overflow_bytes = 0;
+   int reserved_set_idx = cmd->device->physical_device->reserved_set_idx;
+   if (CHIP == A6XX && reserved_set_idx >= 0 &&
+       descriptors_state->max_sets_bound > (uint32_t)reserved_set_idx) {
+      uint32_t total_dyn = 0;
+      for (unsigned s = 0; s < layout->num_sets; s++) {
+         if (layout->set[s].layout)
+            total_dyn += layout->set[s].layout->dynamic_offset_size;
+      }
+      descriptors_state->max_dynamic_offset_size =
+         MAX2(descriptors_state->max_dynamic_offset_size, total_dyn);
+      for (uint32_t hi = (uint32_t)reserved_set_idx;
+           hi < descriptors_state->max_sets_bound; hi++) {
+         if (descriptors_state->sets[hi] &&
+             descriptors_state->sets[hi]->size > descriptors_state->set_sizes[hi]) {
+            descriptors_state->set_sizes[hi] = descriptors_state->sets[hi]->size;
+         }
+         overflow_bytes += descriptors_state->set_sizes[hi];
+      }
+   }
+
+   if (dynamic_offset_offset || overflow_bytes) {
       struct tu_cs_memory dynamic_desc_set;
-      int reserved_set_idx = cmd->device->physical_device->reserved_set_idx;
+      uint32_t total_bytes =
+         descriptors_state->max_dynamic_offset_size + overflow_bytes;
       VkResult result =
          tu_cs_alloc(&cmd->sub_cs,
-                     descriptors_state->max_dynamic_offset_size /
-                     (4 * FDL6_TEX_CONST_DWORDS),
+                     total_bytes / (4 * FDL6_TEX_CONST_DWORDS),
                      FDL6_TEX_CONST_DWORDS, &dynamic_desc_set);
       if (result != VK_SUCCESS) {
          vk_command_buffer_set_error(&cmd->vk, result);
          return;
       }
 
-      memcpy(dynamic_desc_set.map, descriptors_state->dynamic_descriptors,
-             descriptors_state->max_dynamic_offset_size);
+      uint8_t *dst = reinterpret_cast<uint8_t *>(dynamic_desc_set.map);
+      if (descriptors_state->max_dynamic_offset_size) {
+         memcpy(dst, descriptors_state->dynamic_descriptors,
+                descriptors_state->max_dynamic_offset_size);
+         dst += descriptors_state->max_dynamic_offset_size;
+      }
+      if (overflow_bytes) {
+         for (uint32_t hi = (uint32_t)reserved_set_idx;
+              hi < descriptors_state->max_sets_bound; hi++) {
+            uint32_t sz = descriptors_state->set_sizes[hi];
+            if (!sz)
+               continue;
+            const struct tu_descriptor_set *oset = descriptors_state->sets[hi];
+            if (oset && oset->mapped_ptr) {
+               uint32_t copy_sz = MIN2(oset->size, sz);
+               memcpy(dst, oset->mapped_ptr, copy_sz);
+               if (sz > copy_sz)
+                  memset(dst + copy_sz, 0, sz - copy_sz);
+            } else {
+               memset(dst, 0, sz);
+            }
+            dst += sz;
+         }
+      }
       assert(reserved_set_idx >= 0); /* reserved set must be bound */
       descriptors_state->set_iova[reserved_set_idx] = dynamic_desc_set.iova | BINDLESS_DESCRIPTOR_64B;
+      descriptors_state->has_reserved_set = true;
+      if (cmd->device->physical_device->compiler_options.enable_ssbo_emulation &&
+          bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+         cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
+      }
    }
 
    tu_dirty_desc_sets(cmd, bind_point);
@@ -5455,6 +5517,7 @@ tu_push_descriptor_set_update_layout(struct tu_device *device,
       vk_descriptor_set_layout_unref(&device->vk, &set->layout->vk);
    vk_descriptor_set_layout_ref(&layout->vk);
    set->layout = layout;
+   set->size = layout->size;
 
    if (set->host_size < layout->size) {
       void *new_buf =

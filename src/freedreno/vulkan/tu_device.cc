@@ -999,7 +999,8 @@ tu_get_physical_device_properties_1_1(struct tu_physical_device *pdevice,
    p->deviceLUIDValid = false;
 
    p->subgroupSize = tu_subgroup_size(pdevice);
-   p->subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+   p->subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT |
+                                VK_SHADER_STAGE_FRAGMENT_BIT;
    if (pdevice->info->chip == 5) {
       p->subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT |
                                        VK_SUBGROUP_FEATURE_ROTATE_BIT_KHR |
@@ -1236,7 +1237,7 @@ tu_get_properties(struct tu_physical_device *pdevice,
    props->maxSamplerAllocationCount = 64 * 1024;
    props->bufferImageGranularity = 64;          /* A cache line */
    props->sparseAddressSpaceSize = pdevice->va_size;
-   props->maxBoundDescriptorSets = pdevice->usable_sets;
+   props->maxBoundDescriptorSets = MAX_SETS;
    if (pdevice->info->chip == 5) {
       props->maxPerStageDescriptorSamplers = 16;
       props->maxPerStageDescriptorUniformBuffers = 15;

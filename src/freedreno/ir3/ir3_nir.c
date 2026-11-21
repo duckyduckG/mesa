@@ -993,6 +993,67 @@ ir3_nir_lower_io(nir_shader *s)
    s->info.io_lowered = true;
 }
 
+static bool
+ir3_nir_lower_single_lane_subgroup_instr(nir_builder *b,
+                                         nir_intrinsic_instr *intrin,
+                                         void *unused)
+{
+   b->cursor = nir_before_instr(&intrin->instr);
+   nir_def *repl = NULL;
+
+   switch (intrin->intrinsic) {
+   case nir_intrinsic_load_subgroup_size:
+      repl = nir_imm_int(b, 1);
+      break;
+   case nir_intrinsic_load_subgroup_invocation:
+      repl = nir_imm_int(b, 0);
+      break;
+   case nir_intrinsic_elect:
+      repl = nir_imm_true(b);
+      break;
+   case nir_intrinsic_ballot: {
+      nir_def *cond = nir_b2i32(b, intrin->src[0].ssa);
+      if (intrin->def.bit_size == 64 && intrin->def.num_components == 1) {
+         repl = nir_u2u64(b, cond);
+      } else {
+         nir_def *comps[4];
+         comps[0] = nir_u2uN(b, cond, intrin->def.bit_size);
+         for (unsigned i = 1; i < intrin->def.num_components; i++)
+            comps[i] = nir_imm_intN_t(b, 0, intrin->def.bit_size);
+         repl = nir_vec(b, comps, intrin->def.num_components);
+      }
+      break;
+   }
+   case nir_intrinsic_read_invocation:
+   case nir_intrinsic_read_first_invocation:
+   case nir_intrinsic_shuffle:
+   case nir_intrinsic_shuffle_xor:
+   case nir_intrinsic_shuffle_up:
+   case nir_intrinsic_shuffle_down:
+   case nir_intrinsic_rotate:
+   case nir_intrinsic_reduce:
+   case nir_intrinsic_inclusive_scan:
+      repl = intrin->src[0].ssa;
+      break;
+   case nir_intrinsic_exclusive_scan: {
+      nir_op op = (nir_op) nir_intrinsic_reduction_op(intrin);
+      unsigned bit_size = intrin->def.bit_size;
+      nir_const_value ident = nir_alu_binop_identity(op, bit_size);
+      nir_const_value vec_ident[NIR_MAX_VEC_COMPONENTS];
+      for (unsigned i = 0; i < intrin->def.num_components; i++)
+         vec_ident[i] = ident;
+      repl = nir_build_imm(b, intrin->def.num_components, bit_size, vec_ident);
+      break;
+   }
+   default:
+      return false;
+   }
+
+   nir_def_rewrite_uses(&intrin->def, repl);
+   nir_instr_remove(&intrin->instr);
+   return true;
+}
+
 /**
  * Late passes that need to be done after pscreen->finalize_nir()
  */
@@ -1084,17 +1145,24 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
             .filter_data = compiler,
       };
 
-      if (!(mesa_shader_stage_is_compute(s->info.stage) ||
-            compiler->info->props.has_getfiberid)) {
+      bool single_lane_subgroup =
+         !(mesa_shader_stage_is_compute(s->info.stage) ||
+           compiler->info->props.has_getfiberid);
+      if (single_lane_subgroup) {
          options.subgroup_size = 1;
          options.lower_vote_trivial = true;
+         NIR_PASS(_, s, nir_shader_intrinsics_pass,
+                  ir3_nir_lower_single_lane_subgroup_instr,
+                  nir_metadata_control_flow, NULL);
       }
 
       OPT(s, nir_opt_uniform_subgroup, &options);
       OPT(s, nir_lower_subgroups, &options);
-      OPT(s, ir3_nir_lower_shuffle, shader);
+      if (!single_lane_subgroup) {
+         OPT(s, ir3_nir_lower_shuffle, shader);
+      }
       bool rotate_progress = false;
-      if (!compiler->has_shfl) {
+      if (!single_lane_subgroup && !compiler->has_shfl) {
          NIR_PASS(rotate_progress, s, ir3_nir_lower_rotate_no_shfl, shader,
                   options.subgroup_size);
       }

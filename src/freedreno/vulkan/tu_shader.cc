@@ -583,8 +583,24 @@ lower_vulkan_resource_index(struct tu_device *dev, nir_builder *b,
       }
       assert(dev->physical_device->reserved_set_idx >= 0);
       set = dev->physical_device->reserved_set_idx;
-   } else
-      base = nir_imm_int(b, binding_layout->offset / (4 * FDL6_TEX_CONST_DWORDS));
+   } else {
+      uint32_t byte_offset = binding_layout->offset;
+      if (dev->physical_device->info->chip == 6 &&
+          dev->physical_device->reserved_set_idx >= 0 &&
+          set >= (uint32_t)dev->physical_device->reserved_set_idx) {
+         uint32_t max_hw_sets = (uint32_t)dev->physical_device->reserved_set_idx;
+         for (uint32_t s = 0; s < layout->num_sets; s++) {
+            if (layout->set[s].layout)
+               byte_offset += layout->set[s].layout->dynamic_offset_size;
+         }
+         for (uint32_t hi = max_hw_sets; hi < set; hi++) {
+            if (layout->set[hi].layout)
+               byte_offset += layout->set[hi].layout->size;
+         }
+         set = max_hw_sets;
+      }
+      base = nir_imm_int(b, byte_offset / (4 * FDL6_TEX_CONST_DWORDS));
+   }
 
    unsigned stride = binding_layout->size / (4 * FDL6_TEX_CONST_DWORDS);
    assert(util_is_power_of_two_nonzero(stride));

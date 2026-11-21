@@ -570,7 +570,7 @@ tu_CreatePipelineLayout(VkDevice _device,
       VK_FROM_HANDLE(tu_descriptor_set_layout, set_layout,
                      pCreateInfo->pSetLayouts[set]);
 
-      assert(set < device->physical_device->usable_sets);
+      assert(set < MAX_SETS);
       layout->set[set].layout = set_layout;
       if (set_layout)
          vk_descriptor_set_layout_ref(&set_layout->vk);
@@ -1712,7 +1712,7 @@ tu_CreateDescriptorUpdateTemplate(
       /* descriptorSetLayout should be ignored for push descriptors
        * and instead it refers to pipelineLayout and set.
        */
-      assert(pCreateInfo->set < device->physical_device->usable_sets);
+      assert(pCreateInfo->set < MAX_SETS);
       set_layout = pipeline_layout->set[pCreateInfo->set].layout;
    } else {
       VK_FROM_HANDLE(tu_descriptor_set_layout, _set_layout,
