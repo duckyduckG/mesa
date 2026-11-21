@@ -485,7 +485,8 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
       struct util_dynarray repack_ids = UTIL_DYNARRAY_INIT;
       for (uint32_t i = 0; i < cmdbuf_count; i++) {
          util_dynarray_foreach (&cmd_buffers[i]->yuv_repack_ids, uint64_t, id) {
-            tu_dynarray_add_unique_u64(&repack_ids, *id);
+            if (!tu_dynarray_contains_u64(&cmd_buffers[i]->repacked_in_barrier_ids, *id))
+               tu_dynarray_add_unique_u64(&repack_ids, *id);
          }
       }
       if (repack_ids.size > 0) {

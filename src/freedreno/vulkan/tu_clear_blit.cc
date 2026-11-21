@@ -589,6 +589,10 @@ r2d_src_buffer(struct tu_cmd_buffer *cmd,
                    TPL1_A2D_SRC_TEXTURE_SIZE(CHIP, .width = width, .height = height),
                    TPL1_A2D_SRC_TEXTURE_BASE(CHIP, .qword = va),
                    TPL1_A2D_SRC_TEXTURE_PITCH(CHIP, .pitch = pitch));
+
+   tu_cs_emit_pkt4(cs, __TPL1_A2D_SRC_TEXTURE_FLAG_BASE<CHIP>({}).reg, 3);
+   tu_cs_emit_qw(cs, 0);
+   tu_cs_emit(cs, 0);
 }
 
 template <chip CHIP>
@@ -6866,7 +6870,7 @@ tu_emit_yuv_repack_ops(struct tu_device *device,
          uint64_t src_va = image->iova + image->yuv_repack[p].src_offset +
                            (uint64_t)y * image->yuv_repack[p].src_pitch;
          uint32_t x = (src_va & 63) / layout->cpp;
-         uint32_t src_pitch = align(image->yuv_repack[p].src_pitch, 64);
+         uint32_t src_pitch = align((x + layout->width0) * layout->cpp, 64);
 
          r2d_src_buffer<CHIP>(NULL, cs, fmt, src_va & ~63, src_pitch,
                               x + layout->width0, 1, fmt);
@@ -6892,6 +6896,13 @@ tu_repack_yuv_image(struct tu_cmd_buffer *cmd, struct tu_image *image)
 
    if (!cmd->state.pass)
       tu_emit_cache_flush_ccu<CHIP>(cmd, &cmd->cs, TU_CMD_CCU_SYSMEM);
+
+   tu6_emit_window_scissor<CHIP>(&cmd->cs, 0, 0, 0x3fff, 0x3fff);
+   tu_cs_emit_regs(&cmd->cs,
+                   A6XX_RB_WINDOW_OFFSET(.x = 0, .y = 0),
+                   A6XX_RB_RESOLVE_WINDOW_OFFSET(.x = 0, .y = 0),
+                   SP_WINDOW_OFFSET(CHIP, .x = 0, .y = 0),
+                   A6XX_TPL1_WINDOW_OFFSET(.x = 0, .y = 0));
 
    tu_emit_yuv_repack_ops<CHIP>(cmd->device, &cmd->cs, image);
 }
@@ -6926,6 +6937,28 @@ tu_build_yuv_repack_cs(struct tu_device *device, struct tu_image *image)
 
    tu_cs_emit_wfi(cs);
    tu_emit_rb_ccu_cntl<CHIP>(cs, device, false);
+
+   tu_cs_emit_regs(cs, A6XX_SP_MODE_CNTL(.constant_demotion_enable = true,
+                                         .isammode = ISAMMODE_GL,
+                                         .shared_consts_enable = false));
+   tu_cs_emit_regs(cs, TPL1_MODE_CNTL(CHIP, .isammode = ISAMMODE_GL,
+                                            .nearestmipsnap = CLAMP_ROUND_TRUNCATE,
+                                            .destdatatypeoverride = true,
+                                            .clamp_disable = true));
+   tu_cs_emit_pkt4(cs, REG_A6XX_RB_MODE_CNTL, 1);
+   tu_cs_emit(cs, 0x00000010);
+   tu_cs_emit_pkt4(cs, REG_A6XX_TPL1_PS_ROTATION_CNTL, 1);
+   tu_cs_emit(cs, 0);
+   tu_cs_emit_pkt4(cs, REG_A6XX_TPL1_PS_SWIZZLE_CNTL, 1);
+   tu_cs_emit(cs, 0);
+   tu_cs_emit_regs(cs, GRAS_MODE_CNTL(CHIP, 0x2));
+
+   tu6_emit_window_scissor<CHIP>(cs, 0, 0, 0x3fff, 0x3fff);
+   tu_cs_emit_regs(cs,
+                   A6XX_RB_WINDOW_OFFSET(.x = 0, .y = 0),
+                   A6XX_RB_RESOLVE_WINDOW_OFFSET(.x = 0, .y = 0),
+                   SP_WINDOW_OFFSET(CHIP, .x = 0, .y = 0),
+                   A6XX_TPL1_WINDOW_OFFSET(.x = 0, .y = 0));
 
    tu_emit_yuv_repack_ops<CHIP>(device, cs, image);
 
