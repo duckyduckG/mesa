@@ -61,6 +61,12 @@ nvc0_decoder_bsp_next(struct nouveau_vp3_decoder *dec,
    uint32_t i = 0;
    unsigned ret = 0;
 
+   if (!dec->bsp_ptr || !bsp_bo || !bsp_bo->map ||
+       (char *)dec->bsp_ptr < (char *)bsp_bo->map) {
+      debug_printf("nvc0_decoder_bsp_next: invalid bsp_ptr/map (skipping frame)\n");
+      return -1;
+   }
+
    bsp_size = dec->bsp_ptr - (char *)bsp_bo->map;
    for (i = 0; i < num_buffers; i++)
       bsp_size += num_bytes[i];
@@ -154,6 +160,11 @@ nvc0_decoder_bsp_end(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
       { dec->bitplane_bo, NOUVEAU_BO_RDWR | NOUVEAU_BO_VRAM },
    };
    int num_refs = ARRAY_SIZE(bo_refs);
+
+   if (!dec->bsp_ptr || !bsp_bo || !bsp_bo->map) {
+      debug_printf("nvc0_decoder_bsp_end: invalid bsp_ptr/map (skipping frame)\n");
+      return -1;
+   }
 
    if (!dec->bitplane_bo)
       num_refs--;
