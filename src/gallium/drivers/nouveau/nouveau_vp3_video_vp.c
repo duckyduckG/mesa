@@ -132,7 +132,7 @@ struct h264_picparm_vp { // 700..a00
 };
 
 static void
-nouveau_vp3_handle_references(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video_buffer *refs[16], unsigned seq, struct nouveau_vp3_video_buffer *target)
+nouveau_vp3_handle_references(struct nouveau_vp3_decoder *dec, struct pipe_video_buffer *refs[16], unsigned seq, struct pipe_video_buffer *target)
 {
    unsigned i, idx, empty_spot = ~0;
 
@@ -140,10 +140,8 @@ nouveau_vp3_handle_references(struct nouveau_vp3_decoder *dec, struct nouveau_vp
       if (!refs[i])
          continue;
 
-      idx = refs[i]->valid_ref;
-      //debug_printf("ref[%i] %p in slot %i\n", i, refs[i], idx);
-
-      if (dec->refs[idx].vidbuf != refs[i]) {
+      idx = nouveau_vp3_find_ref(dec, refs[i]);
+      if (idx == ~0U) {
          debug_printf("%p is not a real ref\n", refs[i]);
          // FIXME: Maybe do m2mf copy here if a application really depends on it?
          continue;
@@ -153,8 +151,9 @@ nouveau_vp3_handle_references(struct nouveau_vp3_decoder *dec, struct nouveau_vp
       dec->refs[idx].last_used = seq;
    }
 
-   if (dec->refs[target->valid_ref].vidbuf == target) {
-      dec->refs[target->valid_ref].last_used = seq;
+   idx = nouveau_vp3_find_ref(dec, target);
+   if (idx != ~0U) {
+      dec->refs[idx].last_used = seq;
       return;
    }
 
@@ -175,13 +174,12 @@ nouveau_vp3_handle_references(struct nouveau_vp3_decoder *dec, struct nouveau_vp
 //   debug_printf("Kicked %p to add %p to slot %i\n", dec->refs[empty_spot].vidbuf, target, empty_spot);
    dec->refs[empty_spot].vidbuf = target;
    dec->refs[empty_spot].decoded_bottom = dec->refs[empty_spot].decoded_top = 0;
-   target->valid_ref = empty_spot;
 }
 
 static uint32_t
 nouveau_vp3_fill_picparm_mpeg12_vp(struct nouveau_vp3_decoder *dec,
                                    struct pipe_mpeg12_picture_desc *desc,
-                                   struct nouveau_vp3_video_buffer *refs[16],
+                                   struct pipe_video_buffer *refs[16],
                                    unsigned *is_ref,
                                    char *map)
 {
@@ -222,15 +220,15 @@ nouveau_vp3_fill_picparm_mpeg12_vp(struct nouveau_vp3_decoder *dec,
    memcpy(pic_vp->intra_quantizer_matrix, desc->intra_matrix, 0x40);
    memcpy(pic_vp->non_intra_quantizer_matrix, desc->non_intra_matrix, 0x40);
    memcpy(map, pic_vp, sizeof(*pic_vp));
-   refs[0] = (struct nouveau_vp3_video_buffer *)desc->ref[0];
-   refs[!!refs[0]] = (struct nouveau_vp3_video_buffer *)desc->ref[1];
+   refs[0] = desc->ref[0];
+   refs[!!refs[0]] = desc->ref[1];
    return ret | (dec->base.profile != PIPE_VIDEO_PROFILE_MPEG1);
 }
 
 static uint32_t
 nouveau_vp3_fill_picparm_h264_vp(struct nouveau_vp3_decoder *dec,
                                  const struct pipe_h264_picture_desc *d,
-                                 struct nouveau_vp3_video_buffer *refs[16],
+                                 struct pipe_video_buffer *refs[16],
                                  unsigned *is_ref,
                                  char *map)
 {
@@ -279,27 +277,31 @@ nouveau_vp3_fill_picparm_h264_vp(struct nouveau_vp3_decoder *dec,
    memcpy(h->m8x8, d->pps->ScalingList8x8, sizeof(h->m8x8));
    h->u220 = 0;
    for (i = 0; i < d->num_ref_frames; ++i) {
+      unsigned ref_idx;
       if (!d->ref[i])
          break;
-      refs[j] = (struct nouveau_vp3_video_buffer *)d->ref[i];
+      refs[j] = d->ref[i];
+      ref_idx = nouveau_vp3_find_ref(dec, refs[j]);
+      if (ref_idx == ~0U)
+         continue;
       h->refs[j].fifo_idx = j + 1;
-      h->refs[j].tmp_idx = refs[j]->valid_ref;
-      assert(dec->refs[refs[j]->valid_ref].vidbuf == refs[j]);
+      h->refs[j].tmp_idx = ref_idx;
+      assert(dec->refs[ref_idx].vidbuf == refs[j]);
       h->refs[j].field_order_cnt[0] = d->field_order_cnt_list[i][0];
       h->refs[j].field_order_cnt[1] = d->field_order_cnt_list[i][1];
       h->refs[j].frame_idx = d->frame_num_list[i];
-      if (!dec->refs[refs[j]->valid_ref].field_pic_flag) {
+      if (!dec->refs[ref_idx].field_pic_flag) {
          h->refs[j].top_is_reference = d->top_is_reference[i];
          h->refs[j].bottom_is_reference = d->bottom_is_reference[i];
       }
       h->refs[j].is_long_term = d->is_long_term[i];
       h->refs[j].notseenyet = 0;
-      h->refs[j].field_pic_flag = dec->refs[refs[j]->valid_ref].field_pic_flag;
+      h->refs[j].field_pic_flag = dec->refs[ref_idx].field_pic_flag;
       h->refs[j].top_field_marking =
-         dec->refs[refs[j]->valid_ref].decoded_top && d->top_is_reference[i] ?
+         dec->refs[ref_idx].decoded_top && d->top_is_reference[i] ?
          1 + d->is_long_term[i] : 0;
       h->refs[j].bottom_field_marking =
-         dec->refs[refs[j]->valid_ref].decoded_bottom && d->bottom_is_reference[i] ?
+         dec->refs[ref_idx].decoded_bottom && d->bottom_is_reference[i] ?
          1 + d->is_long_term[i] : 0;
       h->refs[j].pad = 0;
       j++;
@@ -318,32 +320,33 @@ nouveau_vp3_fill_picparm_h264_vp(struct nouveau_vp3_decoder *dec,
 static void
 nouveau_vp3_fill_picparm_h264_vp_refs(struct nouveau_vp3_decoder *dec,
                                       struct pipe_h264_picture_desc *d,
-                                      struct nouveau_vp3_video_buffer *refs[16],
-                                      struct nouveau_vp3_video_buffer *target,
+                                      struct pipe_video_buffer *refs[16],
+                                      struct pipe_video_buffer *target,
                                       char *map)
 {
    struct h264_picparm_vp *h = (struct h264_picparm_vp *)map;
-   assert(dec->refs[target->valid_ref].vidbuf == target);
+   unsigned target_idx = nouveau_vp3_find_ref(dec, target);
+   assert(target_idx != ~0U && dec->refs[target_idx].vidbuf == target);
 //    debug_printf("Target: %p\n", target);
 
-   if (!dec->refs[target->valid_ref].decoded_top &&
-       !dec->refs[target->valid_ref].decoded_bottom)
-      dec->refs[target->valid_ref].decoded_first = d->bottom_field_flag;
-   else if (dec->refs[target->valid_ref].decoded_first != d->bottom_field_flag)
+   if (!dec->refs[target_idx].decoded_top &&
+       !dec->refs[target_idx].decoded_bottom)
+      dec->refs[target_idx].decoded_first = d->bottom_field_flag;
+   else if (dec->refs[target_idx].decoded_first != d->bottom_field_flag)
       h->second_field = 1;
 
-   h->tmp_idx = target->valid_ref;
-   dec->refs[target->valid_ref].field_pic_flag = d->field_pic_flag;
+   h->tmp_idx = target_idx;
+   dec->refs[target_idx].field_pic_flag = d->field_pic_flag;
    if (!d->field_pic_flag || d->bottom_field_flag)
-      dec->refs[target->valid_ref].decoded_bottom = 1;
+      dec->refs[target_idx].decoded_bottom = 1;
    if (!d->field_pic_flag || !d->bottom_field_flag)
-      dec->refs[target->valid_ref].decoded_top = 1;
+      dec->refs[target_idx].decoded_top = 1;
 }
 
 static uint32_t
 nouveau_vp3_fill_picparm_vc1_vp(struct nouveau_vp3_decoder *dec,
                                 struct pipe_vc1_picture_desc *d,
-                                struct nouveau_vp3_video_buffer *refs[16],
+                                struct pipe_video_buffer *refs[16],
                                 unsigned *is_ref,
                                 char *map)
 {
@@ -367,44 +370,49 @@ nouveau_vp3_fill_picparm_vc1_vp(struct nouveau_vp3_decoder *dec,
    vc->overlap = d->overlap;
    vc->quantizer = d->quantizer;
    vc->u36 = 0; // ? No idea what this one is..
-   refs[0] = (struct nouveau_vp3_video_buffer *)d->ref[0];
-   refs[!!refs[0]] = (struct nouveau_vp3_video_buffer *)d->ref[1];
+   refs[0] = d->ref[0];
+   refs[!!refs[0]] = d->ref[1];
    return 0x12;
 }
 
 void nouveau_vp3_vp_caps(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                         struct nouveau_vp3_video_buffer *target, unsigned comm_seq,
+                         struct pipe_video_buffer *target, unsigned comm_seq,
                          unsigned *caps, unsigned *is_ref,
-                         struct nouveau_vp3_video_buffer *refs[16])
+                         struct pipe_video_buffer *refs[16])
 {
    struct nouveau_bo *bsp_bo = dec->bsp_bo[comm_seq % NOUVEAU_VP3_VIDEO_QDEPTH];
    enum pipe_video_format codec = u_reduce_video_profile(dec->base.profile);
    char *vp = bsp_bo->map + VP_OFFSET;
 
    switch (codec){
-   case PIPE_VIDEO_FORMAT_MPEG12:
+   case PIPE_VIDEO_FORMAT_MPEG12: {
+      unsigned tidx;
       *caps = nouveau_vp3_fill_picparm_mpeg12_vp(dec, desc.mpeg12, refs, is_ref, vp);
       nouveau_vp3_handle_references(dec, refs, dec->fence_seq, target);
+      tidx = nouveau_vp3_find_ref(dec, target);
       switch (desc.mpeg12->picture_structure) {
       case PIPE_MPEG12_PICTURE_STRUCTURE_FIELD_TOP:
-         dec->refs[target->valid_ref].decoded_top = 1;
+         dec->refs[tidx].decoded_top = 1;
          break;
       case PIPE_MPEG12_PICTURE_STRUCTURE_FIELD_BOTTOM:
-         dec->refs[target->valid_ref].decoded_bottom = 1;
+         dec->refs[tidx].decoded_bottom = 1;
          break;
       default:
-         dec->refs[target->valid_ref].decoded_top = 1;
-         dec->refs[target->valid_ref].decoded_bottom = 1;
+         dec->refs[tidx].decoded_top = 1;
+         dec->refs[tidx].decoded_bottom = 1;
          break;
       }
       return;
+   }
    case PIPE_VIDEO_FORMAT_VC1: {
+      unsigned tidx;
       *caps = nouveau_vp3_fill_picparm_vc1_vp(dec, desc.vc1, refs, is_ref, vp);
       nouveau_vp3_handle_references(dec, refs, dec->fence_seq, target);
+      tidx = nouveau_vp3_find_ref(dec, target);
       if (desc.vc1->frame_coding_mode == 3)
          debug_printf("Field-Interlaced possibly incorrectly handled\n");
-      dec->refs[target->valid_ref].decoded_top = 1;
-      dec->refs[target->valid_ref].decoded_bottom = 1;
+      dec->refs[tidx].decoded_top = 1;
+      dec->refs[tidx].decoded_bottom = 1;
       return;
    }
    case PIPE_VIDEO_FORMAT_MPEG4_AVC: {

@@ -38,6 +38,21 @@ nvc0_decoder_bsp_begin(struct nouveau_vp3_decoder *dec, unsigned comm_seq)
    struct nouveau_bo *bsp_bo = dec->bsp_bo[comm_seq % NOUVEAU_VP3_VIDEO_QDEPTH];
    unsigned ret = 0;
 
+   /* Wait for the previous frame using this pipeline slot to finish VP (and
+    * 3D weave if progressive) before overwriting bsp_bo / inter_bo / ppp_buf.
+    */
+   if (dec->fence_map && comm_seq > NOUVEAU_VP3_VIDEO_QDEPTH) {
+      uint32_t wait_seq = comm_seq - NOUVEAU_VP3_VIDEO_QDEPTH;
+      unsigned tries = 0;
+      while (dec->fence_map[4] < wait_seq && tries++ < 50000)
+         usleep(50);
+      if (dec->used_progressive) {
+         tries = 0;
+         while (dec->fence_map[12] < wait_seq && tries++ < 50000)
+            usleep(50);
+      }
+   }
+
    ret = BO_MAP(screen, bsp_bo, NOUVEAU_BO_WR, dec->client);
    if (ret) {
       debug_printf("map failed: %i %s\n", ret, strerror(-ret));
@@ -140,9 +155,9 @@ nvc0_decoder_bsp_next(struct nouveau_vp3_decoder *dec,
 
 unsigned
 nvc0_decoder_bsp_end(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                     struct nouveau_vp3_video_buffer *target, unsigned comm_seq,
+                     struct pipe_video_buffer *target, unsigned comm_seq,
                      unsigned *vp_caps, unsigned *is_ref,
-                     struct nouveau_vp3_video_buffer *refs[16])
+                     struct pipe_video_buffer *refs[16])
 {
    struct nouveau_pushbuf *push = dec->pushbuf[0];
    enum pipe_video_format codec = u_reduce_video_profile(dec->base.profile);
@@ -154,9 +169,7 @@ nvc0_decoder_bsp_end(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
    struct nouveau_pushbuf_refn bo_refs[] = {
       { bsp_bo, NOUVEAU_BO_RD | NOUVEAU_BO_VRAM },
       { inter_bo, NOUVEAU_BO_WR | NOUVEAU_BO_VRAM },
-#if NOUVEAU_VP3_DEBUG_FENCE
       { dec->fence_bo, NOUVEAU_BO_WR | NOUVEAU_BO_GART },
-#endif
       { dec->bitplane_bo, NOUVEAU_BO_RDWR | NOUVEAU_BO_VRAM },
    };
    int num_refs = ARRAY_SIZE(bo_refs);
@@ -220,16 +233,17 @@ nvc0_decoder_bsp_end(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
       // TODO: Double check 414 / 418 with nvidia trace
    }
 
-#if NOUVEAU_VP3_DEBUG_FENCE
+   /* Release GPU semaphore at fence_bo + 0x00 for VP to acquire */
    BEGIN_NVC0(push, SUBC_BSP(0x240), 3);
    PUSH_DATAh(push, dec->fence_bo->offset);
    PUSH_DATA (push, dec->fence_bo->offset);
-   PUSH_DATA (push, dec->fence_seq);
+   PUSH_DATA (push, comm_seq);
 
    BEGIN_NVC0(push, SUBC_BSP(0x300), 1);
    PUSH_DATA (push, 1);
    PUSH_KICK (push);
 
+#if NOUVEAU_VP3_DEBUG_FENCE
    {
       unsigned spin = 0;
       do {
@@ -244,9 +258,6 @@ nvc0_decoder_bsp_end(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
    dump_comm_bsp(dec->comm);
    return dec->comm->status[comm_seq & 0xf];
 #else
-   BEGIN_NVC0(push, SUBC_BSP(0x300), 1);
-   PUSH_DATA (push, 0);
-   PUSH_KICK (push);
    return 2;
 #endif
 }

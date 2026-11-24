@@ -896,6 +896,10 @@ nvc0_screen_get_video_param(struct pipe_screen *pscreen,
       }
    }
 
+   if (entrypoint == PIPE_VIDEO_ENTRYPOINT_BITSTREAM &&
+       param == PIPE_VIDEO_CAP_SUPPORTS_PROGRESSIVE)
+      return true;
+
    return nouveau_vp3_screen_get_video_param(pscreen, profile, entrypoint, param);
 }
 

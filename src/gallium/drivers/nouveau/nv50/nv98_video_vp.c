@@ -59,17 +59,18 @@ static void dump_comm_vp(struct nouveau_vp3_decoder *dec, struct comm *comm, u32
 #endif
 
 static void
-nv98_decoder_kick_ref(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video_buffer *target)
+nv98_decoder_kick_ref(struct nouveau_vp3_decoder *dec, struct pipe_video_buffer *target)
 {
-   dec->refs[target->valid_ref].last_used = 0;
-//   debug_printf("Unreffed %p\n", target);
+   unsigned idx = nouveau_vp3_find_ref(dec, target);
+   if (idx != ~0U)
+      dec->refs[idx].last_used = 0;
 }
 
 void
 nv98_decoder_vp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                struct nouveau_vp3_video_buffer *target, unsigned comm_seq,
+                struct pipe_video_buffer *target, unsigned comm_seq,
                 unsigned caps, unsigned is_ref,
-                struct nouveau_vp3_video_buffer *refs[16])
+                struct pipe_video_buffer *refs[16])
 {
    struct nouveau_pushbuf *push = dec->pushbuf[1];
    uint32_t bsp_addr, comm_addr, inter_addr, ucode_addr, pic_addr[17], last_addr, null_addr;
@@ -104,13 +105,17 @@ nv98_decoder_vp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
    for (i = 0; i < dec->base.max_references; ++i) {
       if (!refs[i])
          pic_addr[i] = last_addr;
-      else if (dec->refs[refs[i]->valid_ref].vidbuf == refs[i])
+      else if (nouveau_vp3_find_ref(dec, refs[i]) != ~0U)
          last_addr = pic_addr[i] = nouveau_vp3_video_addr(dec, refs[i]) >> 8;
       else
          pic_addr[i] = null_addr;
    }
-   if (!is_ref && (dec->refs[target->valid_ref].decoded_top && dec->refs[target->valid_ref].decoded_bottom))
-      nv98_decoder_kick_ref(dec, target);
+   {
+      unsigned tidx = nouveau_vp3_find_ref(dec, target);
+      if (!is_ref && tidx != ~0U &&
+          dec->refs[tidx].decoded_top && dec->refs[tidx].decoded_bottom)
+         nv98_decoder_kick_ref(dec, target);
+   }
 
    PUSH_SPACE_EX(push, 32 + codec_extra, num_refs, 0);
 

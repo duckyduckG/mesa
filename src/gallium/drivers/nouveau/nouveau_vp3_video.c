@@ -207,13 +207,28 @@ nouveau_vp3_decoder_destroy(struct pipe_video_codec *decoder)
    struct nouveau_vp3_decoder *dec = (struct nouveau_vp3_decoder *)decoder;
    int i;
 
+   /* Wait for any in-flight GPU decode work before freeing BOs */
+   if (dec->fence_map && dec->fence_seq) {
+      unsigned wait_idx = dec->used_progressive ? 12 : 8;
+      unsigned tries = 0;
+      while (dec->fence_seq > dec->fence_map[wait_idx] && tries++ < 5000)
+         usleep(100);
+   }
+
+   for (i = 0; i < NOUVEAU_VP3_VIDEO_QDEPTH; ++i) {
+      if (dec->ppp_buf[i])
+         dec->ppp_buf[i]->destroy(dec->ppp_buf[i]);
+   }
+   if (dec->compositor_init) {
+      vl_compositor_cleanup_state(&dec->cstate);
+      vl_compositor_cleanup(&dec->compositor);
+   }
+
    nouveau_bo_ref(NULL, &dec->ref_bo);
    nouveau_bo_ref(NULL, &dec->bitplane_bo);
    nouveau_bo_ref(NULL, &dec->inter_bo[0]);
    nouveau_bo_ref(NULL, &dec->inter_bo[1]);
-#if NOUVEAU_VP3_DEBUG_FENCE
    nouveau_bo_ref(NULL, &dec->fence_bo);
-#endif
    nouveau_bo_ref(NULL, &dec->fw_bo);
 
    for (i = 0; i < NOUVEAU_VP3_VIDEO_QDEPTH; ++i)
@@ -450,6 +465,7 @@ nouveau_vp3_screen_get_video_param(struct pipe_screen *pscreen,
       return entrypoint == PIPE_VIDEO_ENTRYPOINT_BITSTREAM &&
          profile >= PIPE_VIDEO_PROFILE_MPEG1 &&
          profile < PIPE_VIDEO_PROFILE_HEVC_MAIN &&
+         profile != PIPE_VIDEO_PROFILE_MPEG4_AVC_HIGH10 &&
          firmware_present(pscreen, profile);
    case PIPE_VIDEO_CAP_MAX_WIDTH:
       switch (codec) {

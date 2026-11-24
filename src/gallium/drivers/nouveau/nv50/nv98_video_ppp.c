@@ -51,7 +51,7 @@ nv98_decoder_setup_ppp(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video
    nouveau_vp3_ycbcr_offsets(dec, &y2, &cbcr, &cbcr2);
 
    BEGIN_NV04(push, SUBC_PPP(0x700), 10);
-   in_addr = nouveau_vp3_video_addr(dec, target) >> 8;
+   in_addr = nouveau_vp3_video_addr(dec, &target->base) >> 8;
 
    PUSH_DATA (push, (stride_out << 24) | (stride_out << 16) | low700); // 700
    PUSH_DATA (push, (stride_in << 24) | (stride_in << 16) | (dec_h << 8) | dec_w); // 704

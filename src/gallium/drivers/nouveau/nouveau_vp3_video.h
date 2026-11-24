@@ -24,6 +24,7 @@
 
 #include "pipe/p_defines.h"
 #include "vl/vl_video_buffer.h"
+#include "vl/vl_compositor.h"
 #include "util/u_video.h"
 
 struct nouveau_vp3_video_buffer {
@@ -41,7 +42,7 @@ struct nouveau_vp3_video_buffer {
 
 #define NOUVEAU_VP3_BSP_RESERVED_SIZE 0x700
 
-#define NOUVEAU_VP3_DEBUG_FENCE 1
+#define NOUVEAU_VP3_DEBUG_FENCE 0
 
 #if NOUVEAU_VP3_DEBUG_FENCE
 # define NOUVEAU_VP3_VIDEO_QDEPTH 1
@@ -66,13 +67,17 @@ struct nouveau_vp3_decoder {
    struct nouveau_object *channel[3], *bsp, *vp, *ppp;
    struct nouveau_pushbuf *pushbuf[3];
 
-#if NOUVEAU_VP3_DEBUG_FENCE
-   /* dump fence and comm, as needed.. */
-   unsigned *fence_map;
+   /* Fence and comm buffer (GART) for GPU-side semaphore sync and debug */
+   volatile uint32_t *fence_map;
    struct comm *comm;
-
    struct nouveau_bo *fence_bo;
-#endif
+
+   /* Scratch interlaced PPP targets and compositor for progressive output */
+   struct pipe_video_buffer *ppp_buf[NOUVEAU_VP3_VIDEO_QDEPTH];
+   struct vl_compositor compositor;
+   struct vl_compositor_state cstate;
+   bool compositor_init;
+   bool used_progressive;
 
    struct nouveau_bo *fw_bo, *bitplane_bo;
 
@@ -103,7 +108,7 @@ struct nouveau_vp3_decoder {
    // pipeline ever, and give shaders a chance to run as well.
 
    struct {
-      struct nouveau_vp3_video_buffer *vidbuf;
+      struct pipe_video_buffer *vidbuf;
       unsigned last_used;
       unsigned field_pic_flag : 1;
       unsigned decoded_top : 1;
@@ -154,12 +159,26 @@ static inline uint32_t mb_half(uint32_t coord)
    return (coord + 0x1f)>>5;
 }
 
+static inline unsigned
+nouveau_vp3_find_ref(struct nouveau_vp3_decoder *dec, struct pipe_video_buffer *buf)
+{
+   unsigned i;
+   if (!buf)
+      return ~0U;
+   for (i = 0; i < dec->base.max_references + 1 && i < 17; ++i) {
+      if (dec->refs[i].vidbuf == buf)
+         return i;
+   }
+   return ~0U;
+}
+
 static inline uint64_t
-nouveau_vp3_video_addr(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video_buffer *target)
+nouveau_vp3_video_addr(struct nouveau_vp3_decoder *dec, struct pipe_video_buffer *target)
 {
    uint64_t ret;
-   if (target)
-      ret = dec->ref_stride * target->valid_ref;
+   unsigned idx = nouveau_vp3_find_ref(dec, target);
+   if (idx != ~0U)
+      ret = dec->ref_stride * idx;
    else
       ret = dec->ref_stride * (dec->base.max_references+1);
    return dec->ref_bo->offset + ret;
@@ -224,9 +243,9 @@ nouveau_vp3_bsp_end(struct nouveau_vp3_decoder *dec, union pipe_desc desc);
 
 void
 nouveau_vp3_vp_caps(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                    struct nouveau_vp3_video_buffer *target, unsigned comm_seq,
+                    struct pipe_video_buffer *target, unsigned comm_seq,
                     unsigned *caps, unsigned *is_ref,
-                    struct nouveau_vp3_video_buffer *refs[16]);
+                    struct pipe_video_buffer *refs[16]);
 
 int
 nouveau_vp3_screen_get_video_param(struct pipe_screen *pscreen,

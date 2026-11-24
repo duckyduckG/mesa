@@ -62,29 +62,129 @@ nvc0_decoder_decode_bitstream(struct pipe_video_codec *decoder,
    assert(ret == 2);
 }
 
+static void
+nvc0_decoder_flush(struct pipe_video_codec *decoder)
+{
+   struct nouveau_vp3_decoder *dec = (struct nouveau_vp3_decoder *)decoder;
+
+   if (dec->fence_map && dec->fence_seq) {
+      unsigned wait_idx = dec->used_progressive ? 12 : 8;
+      unsigned tries = 0;
+      while (dec->fence_seq > dec->fence_map[wait_idx] && tries++ < 50000)
+         usleep(50);
+   }
+}
+
+static bool
+nvc0_decoder_init_progressive(struct nouveau_vp3_decoder *dec)
+{
+   struct pipe_video_buffer tmpl;
+   int i;
+
+   if (dec->compositor_init)
+      return true;
+
+   memset(&tmpl, 0, sizeof(tmpl));
+   tmpl.buffer_format = PIPE_FORMAT_NV12;
+   tmpl.width = dec->base.width;
+   tmpl.height = dec->base.height;
+   tmpl.interlaced = true;
+
+   for (i = 0; i < NOUVEAU_VP3_VIDEO_QDEPTH; ++i) {
+      dec->ppp_buf[i] = nouveau_vp3_video_buffer_create(
+         dec->base.context, &tmpl, NVC0_RESOURCE_FLAG_VIDEO);
+      if (!dec->ppp_buf[i])
+         goto fail;
+   }
+
+   if (!vl_compositor_init(&dec->compositor, dec->base.context, false))
+      goto fail;
+
+   if (!vl_compositor_init_state(&dec->cstate, dec->base.context)) {
+      vl_compositor_cleanup(&dec->compositor);
+      goto fail;
+   }
+
+   dec->compositor_init = true;
+   return true;
+
+fail:
+   for (i = 0; i < NOUVEAU_VP3_VIDEO_QDEPTH; ++i) {
+      if (dec->ppp_buf[i]) {
+         dec->ppp_buf[i]->destroy(dec->ppp_buf[i]);
+         dec->ppp_buf[i] = NULL;
+      }
+   }
+   return false;
+}
+
 static int
 nvc0_decoder_end_frame(struct pipe_video_codec *decoder,
                        struct pipe_video_buffer *video_target,
                        struct pipe_picture_desc *picture)
 {
    struct nouveau_vp3_decoder *dec = (struct nouveau_vp3_decoder *)decoder;
-   struct nouveau_vp3_video_buffer *target = (struct nouveau_vp3_video_buffer *)video_target;
    uint32_t comm_seq = dec->fence_seq;
    union pipe_desc desc;
 
    unsigned vp_caps, is_ref;
    ASSERTED unsigned ret; /* used in debug checks */
-   struct nouveau_vp3_video_buffer *refs[16] = {};
+   struct pipe_video_buffer *refs[16] = {};
 
    desc.base = picture;
 
-   ret = nvc0_decoder_bsp_end(dec, desc, target, comm_seq, &vp_caps, &is_ref, refs);
+   ret = nvc0_decoder_bsp_end(dec, desc, video_target, comm_seq, &vp_caps, &is_ref, refs);
 
    /* did we decode bitstream correctly? */
    assert(ret == 2);
 
-   nvc0_decoder_vp(dec, desc, target, comm_seq, vp_caps, is_ref, refs);
-   nvc0_decoder_ppp(dec, desc, target, comm_seq);
+   nvc0_decoder_vp(dec, desc, video_target, comm_seq, vp_caps, is_ref, refs);
+
+   if (!video_target->interlaced) {
+      struct nvc0_context *nvc0 = nvc0_context(dec->base.context);
+      struct nouveau_pushbuf *push3d = nvc0->base.pushbuf;
+      unsigned slot = comm_seq % NOUVEAU_VP3_VIDEO_QDEPTH;
+      struct u_rect src_rect = { 0, video_target->width, 0, video_target->height };
+      struct u_rect dst_rect = { 0, video_target->width, 0, video_target->height };
+
+      if (!nvc0_decoder_init_progressive(dec))
+         return -1;
+
+      dec->used_progressive = true;
+      nvc0_decoder_ppp(dec, desc, (struct nouveau_vp3_video_buffer *)dec->ppp_buf[slot],
+                       video_target, comm_seq);
+
+      /* GPU-side wait on 3D channel for MSPPP completion (fence_bo + 0x20) */
+      PUSH_SPACE(push3d, 5);
+      PUSH_REF1 (push3d, dec->fence_bo, NOUVEAU_BO_GART | NOUVEAU_BO_RD);
+      BEGIN_NVC0(push3d, SUBC_3D(NV84_SUBCHAN_SEMAPHORE_ADDRESS_HIGH), 4);
+      PUSH_DATAh(push3d, dec->fence_bo->offset + 0x20);
+      PUSH_DATA (push3d, dec->fence_bo->offset + 0x20);
+      PUSH_DATA (push3d, comm_seq);
+      PUSH_DATA (push3d, (1 << 12) | NV84_SUBCHAN_SEMAPHORE_TRIGGER_ACQUIRE_GEQUAL);
+
+      /* Weave interlaced PPP scratch buffer into progressive target */
+      vl_compositor_yuv_deint_full(&dec->cstate, &dec->compositor,
+                                   dec->ppp_buf[slot], video_target,
+                                   &src_rect, &dst_rect,
+                                   VL_COMPOSITOR_WEAVE);
+
+      /* Release 3D semaphore at fence_bo + 0x30 so bsp_begin knows ppp_buf[slot] is free */
+      PUSH_SPACE(push3d, 5);
+      PUSH_REF1 (push3d, dec->fence_bo, NOUVEAU_BO_GART | NOUVEAU_BO_WR);
+      BEGIN_NVC0(push3d, SUBC_3D(NV84_SUBCHAN_SEMAPHORE_ADDRESS_HIGH), 4);
+      PUSH_DATAh(push3d, dec->fence_bo->offset + 0x30);
+      PUSH_DATA (push3d, dec->fence_bo->offset + 0x30);
+      PUSH_DATA (push3d, comm_seq);
+      PUSH_DATA (push3d, NV84_SUBCHAN_SEMAPHORE_TRIGGER_WRITE_LONG);
+
+      /* Kick 3D channel immediately so DRM dma_fence attaches to target BOs */
+      dec->base.context->flush(dec->base.context, NULL, 0);
+   } else {
+      nvc0_decoder_ppp(dec, desc, (struct nouveau_vp3_video_buffer *)video_target,
+                       video_target, comm_seq);
+   }
+
    return 0;
 }
 
@@ -197,13 +297,14 @@ nvc0_create_decoder(struct pipe_context *context,
    PUSH_DATA (push[2], dec->ppp->handle);
 
    dec->base.context = context;
+   dec->base.flush = nvc0_decoder_flush;
    dec->base.begin_frame = nvc0_decoder_begin_frame;
    dec->base.decode_bitstream = nvc0_decoder_decode_bitstream;
    dec->base.end_frame = nvc0_decoder_end_frame;
 
    for (i = 0; i < NOUVEAU_VP3_VIDEO_QDEPTH && !ret; ++i)
       ret = nouveau_bo_new(screen->device, NOUVEAU_BO_VRAM,
-                           0, 1 << 20, &cfg, &dec->bsp_bo[i]);
+                           0, 2 << 20, &cfg, &dec->bsp_bo[i]);
    if (!ret) {
       /* total fudge factor... just has to be bigger for higher bitrates? */
       unsigned inter_size = align(templ->width * templ->height * 2, 4 << 20);
@@ -282,7 +383,6 @@ nvc0_create_decoder(struct pipe_context *context,
 
    ++dec->fence_seq;
 
-#if NOUVEAU_VP3_DEBUG_FENCE
    ret = nouveau_bo_new(screen->device, NOUVEAU_BO_GART|NOUVEAU_BO_MAP,
                         0, 0x1000, NULL, &dec->fence_bo);
    if (ret)
@@ -291,9 +391,10 @@ nvc0_create_decoder(struct pipe_context *context,
    BO_MAP(screen, dec->fence_bo, NOUVEAU_BO_RDWR, screen->client);
    dec->fence_map = dec->fence_bo->map;
    dec->fence_map[0] = dec->fence_map[4] = dec->fence_map[8] = 0;
+   dec->fence_map[12] = dec->fence_seq;
    dec->comm = (struct comm *)(dec->fence_map + (COMM_OFFSET/sizeof(*dec->fence_map)));
 
-   /* So lets test if the fence is working? */
+   /* Initialize engine semaphores on BSP, VP, and PPP */
    PUSH_SPACE_EX(push[0], 16, 1, 0);
    PUSH_REF1 (push[0], dec->fence_bo, NOUVEAU_BO_GART|NOUVEAU_BO_RDWR);
    BEGIN_NVC0(push[0], SUBC_BSP(0x240), 3);
@@ -331,11 +432,8 @@ nvc0_create_decoder(struct pipe_context *context,
    while (dec->fence_seq > dec->fence_map[0] ||
           dec->fence_seq > dec->fence_map[4] ||
           dec->fence_seq > dec->fence_map[8]) {
-      debug_printf("%u: %u %u %u\n", dec->fence_seq, dec->fence_map[0], dec->fence_map[4], dec->fence_map[8]);
       usleep(100);
    }
-   debug_printf("%u: %u %u %u\n", dec->fence_seq, dec->fence_map[0], dec->fence_map[4], dec->fence_map[8]);
-#endif
 
    return &dec->base;
 

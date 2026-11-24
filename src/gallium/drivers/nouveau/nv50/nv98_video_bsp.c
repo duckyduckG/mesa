@@ -33,11 +33,11 @@ static void dump_comm_bsp(struct comm *comm)
 
 unsigned
 nv98_decoder_bsp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                 struct nouveau_vp3_video_buffer *target,
+                 struct pipe_video_buffer *target,
                  unsigned comm_seq, unsigned num_buffers,
                  const void *const *data, const unsigned *num_bytes,
                  unsigned *vp_caps, unsigned *is_ref,
-                 struct nouveau_vp3_video_buffer *refs[16])
+                 struct pipe_video_buffer *refs[16])
 {
    struct nouveau_screen *screen = nouveau_screen(dec->base.context->screen);
    struct nouveau_pushbuf *push = dec->pushbuf[0];

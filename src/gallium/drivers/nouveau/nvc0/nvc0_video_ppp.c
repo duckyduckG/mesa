@@ -23,11 +23,15 @@
 #include "nvc0/nvc0_video.h"
 
 static void
-nvc0_decoder_setup_ppp(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video_buffer *target, uint32_t low700) {
+nvc0_decoder_setup_ppp(struct nouveau_vp3_decoder *dec,
+                       struct nouveau_vp3_video_buffer *ppp_target,
+                       struct pipe_video_buffer *ref_target,
+                       unsigned comm_seq,
+                       uint32_t low700) {
    struct nouveau_pushbuf *push = dec->pushbuf[2];
 
    uint32_t stride_in = mb(dec->base.width);
-   uint32_t stride_out = mb(target->resources[0]->width0);
+   uint32_t stride_out = mb(ppp_target->resources[0]->width0);
    uint32_t dec_h = mb(dec->base.height);
    uint32_t dec_w = mb(dec->base.width);
    uint64_t in_addr;
@@ -36,22 +40,28 @@ nvc0_decoder_setup_ppp(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video
       { NULL, NOUVEAU_BO_WR | NOUVEAU_BO_VRAM },
       { NULL, NOUVEAU_BO_WR | NOUVEAU_BO_VRAM },
       { dec->ref_bo, NOUVEAU_BO_RD | NOUVEAU_BO_VRAM },
-#if NOUVEAU_VP3_DEBUG_FENCE
-      { dec->fence_bo, NOUVEAU_BO_WR | NOUVEAU_BO_GART },
-#endif
+      { dec->fence_bo, NOUVEAU_BO_RDWR | NOUVEAU_BO_GART },
    };
    unsigned num_refs = ARRAY_SIZE(bo_refs);
 
    for (i = 0; i < 2; ++i) {
-      struct nv50_miptree *mt = (struct nv50_miptree *)target->resources[i];
+      struct nv50_miptree *mt = (struct nv50_miptree *)ppp_target->resources[i];
       bo_refs[i].bo = mt->base.bo;
    }
 
    PUSH_REFN(push, bo_refs, num_refs);
+
+   /* GPU-side wait for VP completion on fence_bo + 0x10 */
+   BEGIN_NVC0(push, SUBC_PPP(NV84_SUBCHAN_SEMAPHORE_ADDRESS_HIGH), 4);
+   PUSH_DATAh(push, dec->fence_bo->offset + 0x10);
+   PUSH_DATA (push, dec->fence_bo->offset + 0x10);
+   PUSH_DATA (push, comm_seq);
+   PUSH_DATA (push, (1 << 12) | NV84_SUBCHAN_SEMAPHORE_TRIGGER_ACQUIRE_GEQUAL);
+
    nouveau_vp3_ycbcr_offsets(dec, &y2, &cbcr, &cbcr2);
 
    BEGIN_NVC0(push, SUBC_PPP(0x700), 10);
-   in_addr = nouveau_vp3_video_addr(dec, target) >> 8;
+   in_addr = nouveau_vp3_video_addr(dec, ref_target) >> 8;
 
    PUSH_DATA (push, (stride_out << 24) | (stride_out << 16) | low700); // 700
    PUSH_DATA (push, (stride_in << 24) | (stride_in << 16) | (dec_h << 8) | dec_w); // 704
@@ -64,7 +74,7 @@ nvc0_decoder_setup_ppp(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video
    PUSH_DATA (push, in_addr + cbcr2); // 714
 
    for (i = 0; i < 2; ++i) {
-      struct nv50_miptree *mt = (struct nv50_miptree *)target->resources[i];
+      struct nv50_miptree *mt = (struct nv50_miptree *)ppp_target->resources[i];
 
       PUSH_DATA (push, mt->base.address >> 8);
       PUSH_DATA (push, (mt->base.address + mt->total_size/2) >> 8);
@@ -73,10 +83,12 @@ nvc0_decoder_setup_ppp(struct nouveau_vp3_decoder *dec, struct nouveau_vp3_video
 }
 
 static uint32_t
-nvc0_decoder_vc1_ppp(struct nouveau_vp3_decoder *dec, struct pipe_vc1_picture_desc *desc, struct nouveau_vp3_video_buffer *target) {
+nvc0_decoder_vc1_ppp(struct nouveau_vp3_decoder *dec, struct pipe_vc1_picture_desc *desc,
+                     struct nouveau_vp3_video_buffer *ppp_target,
+                     struct pipe_video_buffer *ref_target, unsigned comm_seq) {
    struct nouveau_pushbuf *push = dec->pushbuf[2];
 
-   nvc0_decoder_setup_ppp(dec, target, 0x1412);
+   nvc0_decoder_setup_ppp(dec, ppp_target, ref_target, comm_seq, 0x1412);
    assert(!desc->deblockEnable);
    assert(!(dec->base.width & 0xf));
    assert(!(dec->base.height & 0xf));
@@ -89,37 +101,40 @@ nvc0_decoder_vc1_ppp(struct nouveau_vp3_decoder *dec, struct pipe_vc1_picture_de
 }
 
 void
-nvc0_decoder_ppp(struct nouveau_vp3_decoder *dec, union pipe_desc desc, struct nouveau_vp3_video_buffer *target, unsigned comm_seq) {
+nvc0_decoder_ppp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
+                 struct nouveau_vp3_video_buffer *ppp_target,
+                 struct pipe_video_buffer *ref_target, unsigned comm_seq) {
    enum pipe_video_format codec = u_reduce_video_profile(dec->base.profile);
    struct nouveau_pushbuf *push = dec->pushbuf[2];
    unsigned ppp_caps = 0x10;
 
-   PUSH_SPACE_EX(push, 32, 4, 0);
+   PUSH_SPACE_EX(push, 40, 4, 0);
 
    switch (codec) {
    case PIPE_VIDEO_FORMAT_MPEG12: {
       unsigned mpeg2 = dec->base.profile != PIPE_VIDEO_PROFILE_MPEG1;
-      nvc0_decoder_setup_ppp(dec, target, 0x1410 | mpeg2);
+      nvc0_decoder_setup_ppp(dec, ppp_target, ref_target, comm_seq, 0x1410 | mpeg2);
       break;
    }
-   case PIPE_VIDEO_FORMAT_VC1: ppp_caps = nvc0_decoder_vc1_ppp(dec, desc.vc1, target); break;
-   case PIPE_VIDEO_FORMAT_MPEG4_AVC: nvc0_decoder_setup_ppp(dec, target, 0x1413); break;
+   case PIPE_VIDEO_FORMAT_VC1: ppp_caps = nvc0_decoder_vc1_ppp(dec, desc.vc1, ppp_target, ref_target, comm_seq); break;
+   case PIPE_VIDEO_FORMAT_MPEG4_AVC: nvc0_decoder_setup_ppp(dec, ppp_target, ref_target, comm_seq, 0x1413); break;
    default: assert(0);
    }
    BEGIN_NVC0(push, SUBC_PPP(0x734), 2);
    PUSH_DATA (push, comm_seq);
    PUSH_DATA (push, ppp_caps);
 
-#if NOUVEAU_VP3_DEBUG_FENCE
+   /* Release GPU semaphore at fence_bo + 0x20 for 3D weave / CPU sync */
    BEGIN_NVC0(push, SUBC_PPP(0x240), 3);
    PUSH_DATAh(push, (dec->fence_bo->offset + 0x20));
    PUSH_DATA (push, (dec->fence_bo->offset + 0x20));
-   PUSH_DATA (push, dec->fence_seq);
+   PUSH_DATA (push, comm_seq);
 
    BEGIN_NVC0(push, SUBC_PPP(0x300), 1);
    PUSH_DATA (push, 1);
    PUSH_KICK (push);
 
+#if NOUVEAU_VP3_DEBUG_FENCE
    {
       unsigned spin = 0;
 
@@ -129,9 +144,5 @@ nvc0_decoder_ppp(struct nouveau_vp3_decoder *dec, union pipe_desc desc, struct n
             debug_printf("p%u: %u\n", dec->fence_seq, dec->fence_map[8]);
       } while (dec->fence_seq > dec->fence_map[8]);
    }
-#else
-   BEGIN_NVC0(push, SUBC_PPP(0x300), 1);
-   PUSH_DATA (push, 0);
-   PUSH_KICK (push);
 #endif
 }

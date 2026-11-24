@@ -38,19 +38,20 @@ nvc0_decoder_bsp_next(struct nouveau_vp3_decoder *dec,
 
 extern unsigned
 nvc0_decoder_bsp_end(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                     struct nouveau_vp3_video_buffer *target,
+                     struct pipe_video_buffer *target,
                      unsigned comm_seq, unsigned *vp_caps, unsigned *is_ref,
-                     struct nouveau_vp3_video_buffer *refs[16]);
+                     struct pipe_video_buffer *refs[16]);
 
 extern void
 nvc0_decoder_vp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                struct nouveau_vp3_video_buffer *target, unsigned comm_seq,
+                struct pipe_video_buffer *target, unsigned comm_seq,
                 unsigned caps, unsigned is_ref,
-                struct nouveau_vp3_video_buffer *refs[16]);
+                struct pipe_video_buffer *refs[16]);
 
 extern void
 nvc0_decoder_ppp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
-                 struct nouveau_vp3_video_buffer *target, unsigned comm_seq);
+                 struct nouveau_vp3_video_buffer *ppp_target,
+                 struct pipe_video_buffer *ref_target, unsigned comm_seq);
 
 extern struct pipe_video_codec *
 nvc0_create_encoder(struct pipe_context *context,
