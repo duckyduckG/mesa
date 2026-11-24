@@ -107,6 +107,9 @@ nvc0_create_decoder(struct pipe_context *context,
    uint32_t timeout;
    u32 tmp_size = 0;
 
+   if (templ->entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE)
+      return nvc0_create_encoder(context, templ);
+
    if (templ->entrypoint != PIPE_VIDEO_ENTRYPOINT_BITSTREAM) {
       debug_printf("%x\n", templ->entrypoint);
       return NULL;
@@ -351,6 +354,9 @@ struct pipe_video_buffer *
 nvc0_video_buffer_create(struct pipe_context *pipe,
                          const struct pipe_video_buffer *templat)
 {
+   if (!templat->interlaced)
+      return vl_video_buffer_create(pipe, templat);
+
    return nouveau_vp3_video_buffer_create(
          pipe, templat, NVC0_RESOURCE_FLAG_VIDEO);
 }

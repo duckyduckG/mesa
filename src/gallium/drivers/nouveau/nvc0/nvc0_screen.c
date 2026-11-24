@@ -28,12 +28,11 @@
 #include "util/u_screen.h"
 #include "pipe/p_screen.h"
 
-#include "nouveau_vp3_video.h"
-
 #include "nv50_ir_driver.h"
 
 #include "nvc0/nvc0_context.h"
 #include "nvc0/nvc0_screen.h"
+#include "nvc0/nvc0_video.h"
 
 #include "nvc0/mme/com9097.mme.h"
 #include "nvc0/mme/com90c0.mme.h"
@@ -843,7 +842,7 @@ nvc0_screen_create(struct nouveau_device *dev)
 
    nvc0_screen_init_resource_functions(pscreen);
 
-   screen->base.base.get_video_param = nouveau_vp3_screen_get_video_param;
+   screen->base.base.get_video_param = nvc0_screen_get_video_param;
    screen->base.base.is_video_format_supported = nouveau_vp3_screen_video_supported;
 
    flags = NOUVEAU_BO_GART | NOUVEAU_BO_MAP;

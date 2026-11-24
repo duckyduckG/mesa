@@ -51,3 +51,13 @@ nvc0_decoder_vp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
 extern void
 nvc0_decoder_ppp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
                  struct nouveau_vp3_video_buffer *target, unsigned comm_seq);
+
+extern struct pipe_video_codec *
+nvc0_create_encoder(struct pipe_context *context,
+                    const struct pipe_video_codec *templ);
+
+extern int
+nvc0_screen_get_video_param(struct pipe_screen *pscreen,
+                            enum pipe_video_profile profile,
+                            enum pipe_video_entrypoint entrypoint,
+                            enum pipe_video_cap param);

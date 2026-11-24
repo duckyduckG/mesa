@@ -151,6 +151,7 @@ files_libnouveau = files(
   'nvc0/nvc0_vbo_translate.c',
   'nvc0/nvc0_video_bsp.c',
   'nvc0/nvc0_video.c',
+  'nvc0/nvc0_video_enc.c',
   'nvc0/nvc0_video.h',
   'nvc0/nvc0_video_ppp.c',
   'nvc0/nvc0_video_vp.c',
