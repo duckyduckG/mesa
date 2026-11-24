@@ -456,6 +456,8 @@ nvc0_create(struct pipe_screen *pscreen, void *priv, unsigned ctxflags)
    pipe->svm_migrate = nvc0_svm_migrate;
 
    pipe->flush = nvc0_flush;
+   pipe->create_fence_fd = nouveau_fence_create_fd;
+   pipe->fence_server_sync = nouveau_fence_server_sync;
    pipe->texture_barrier = nvc0_texture_barrier;
    pipe->memory_barrier = nvc0_memory_barrier;
    pipe->get_sample_position = nvc0_context_get_sample_position;

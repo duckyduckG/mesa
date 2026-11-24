@@ -356,6 +356,7 @@ nvc0_init_screen_caps(struct nvc0_screen *screen)
 
    caps->gl_spirv = true;
    caps->gl_spirv_variable_pointers = true;
+   caps->native_fence_fd = true;
 
    /* nir related caps */
    caps->nir_images_as_deref = false;

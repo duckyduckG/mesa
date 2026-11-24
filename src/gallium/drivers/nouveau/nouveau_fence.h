@@ -25,6 +25,7 @@ struct nouveau_fence {
    struct nouveau_screen *screen;
    struct nouveau_context *context;
    struct nouveau_bo *bo;
+   int sync_fd;
    int state;
    int ref;
    uint32_t sequence;
@@ -72,6 +73,16 @@ bool nouveau_fence_wait(struct nouveau_fence *, struct util_debug_callback *);
 bool nouveau_fence_signalled(struct nouveau_fence *);
 void nouveau_fence_ref(struct nouveau_fence *, struct nouveau_fence **,
                        struct nouveau_screen *);
+
+void nouveau_fence_create_fd(struct pipe_context *pipe,
+                             struct pipe_fence_handle **pfence,
+                             int fd, enum pipe_fd_type type);
+void nouveau_fence_server_sync(struct pipe_context *pipe,
+                               struct pipe_fence_handle *pfence,
+                               uint64_t timeline_value);
+int nouveau_fence_get_fd(struct pipe_screen *pscreen,
+                         struct pipe_fence_handle *pfence);
+bool nouveau_fence_wait_timeout(struct nouveau_fence *fence, uint64_t timeout);
 
 void nouveau_fence_unref_bo(void *data); /* generic unref bo callback */
 

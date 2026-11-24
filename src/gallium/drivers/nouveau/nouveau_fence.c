@@ -24,10 +24,20 @@
 #include "nouveau_context.h"
 #include "nouveau_winsys.h"
 #include "nouveau_fence.h"
+#include "util/libsync.h"
+#include "util/os_file.h"
 #include "util/os_time.h"
 
 #if DETECT_OS_POSIX
+#include <fcntl.h>
+#include <limits.h>
 #include <sched.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <xf86drm.h>
+#ifdef __linux__
+#include <linux/dma-buf.h>
+#endif
 #endif
 
 static bool
@@ -48,6 +58,7 @@ nouveau_fence_new(struct nouveau_context *nv, struct nouveau_fence **fence)
 
    new_fence->screen = nv->screen;
    new_fence->context = nv;
+   new_fence->sync_fd = -1;
    new_fence->ref = 1;
    list_inithead(&new_fence->work);
 
@@ -126,6 +137,8 @@ nouveau_fence_del(struct nouveau_fence *fence)
       nouveau_fence_trigger_work(fence);
    }
 
+   if (fence->sync_fd >= 0)
+      close(fence->sync_fd);
    nouveau_bo_ref(NULL, &fence->bo);
    FREE(fence);
 }
@@ -367,11 +380,114 @@ nouveau_fence_ref(struct nouveau_fence *fence, struct nouveau_fence **ref,
 bool
 nouveau_fence_wait(struct nouveau_fence *fence, struct util_debug_callback *debug)
 {
+   if (fence->sync_fd >= 0)
+      return sync_wait(fence->sync_fd, -1) == 0;
+
    struct nouveau_fence_list *fence_list = &fence->screen->fence;
    simple_mtx_lock(&fence_list->lock);
    bool res = _nouveau_fence_wait(fence, debug);
    simple_mtx_unlock(&fence_list->lock);
    return res;
+}
+
+bool
+nouveau_fence_wait_timeout(struct nouveau_fence *fence, uint64_t timeout)
+{
+   if (fence->sync_fd >= 0) {
+      int timeout_ms = (timeout == OS_TIMEOUT_INFINITE)
+         ? -1 : (int)MIN2(timeout / 1000000ULL, (uint64_t)INT_MAX);
+      return sync_wait(fence->sync_fd, timeout_ms) == 0;
+   }
+   if (!timeout)
+      return nouveau_fence_signalled(fence);
+   return nouveau_fence_wait(fence, NULL);
+}
+
+void
+nouveau_fence_create_fd(struct pipe_context *pipe,
+                        struct pipe_fence_handle **pfence,
+                        int fd, enum pipe_fd_type type)
+{
+   struct nouveau_context *nv = nouveau_context(pipe);
+   struct nouveau_fence *fence = CALLOC_STRUCT(nouveau_fence);
+   if (!fence) {
+      *pfence = NULL;
+      return;
+   }
+
+   fence->screen = nv->screen;
+   fence->context = nv;
+   fence->sync_fd = (fd >= 0) ? os_dupfd_cloexec(fd) : -1;
+   fence->state = NOUVEAU_FENCE_STATE_SIGNALLED;
+   fence->ref = 1;
+   list_inithead(&fence->work);
+
+   *pfence = (struct pipe_fence_handle *)fence;
+}
+
+void
+nouveau_fence_server_sync(struct pipe_context *pipe,
+                          struct pipe_fence_handle *pfence,
+                          uint64_t timeline_value)
+{
+   (void)timeline_value;
+   if (!pfence)
+      return;
+   struct nouveau_fence *fence = nouveau_fence(pfence);
+   if (fence->sync_fd >= 0) {
+      sync_wait(fence->sync_fd, 1000);
+      return;
+   }
+   nouveau_fence_wait(fence, NULL);
+}
+
+int
+nouveau_fence_get_fd(struct pipe_screen *pscreen,
+                     struct pipe_fence_handle *pfence)
+{
+   struct nouveau_fence *fence = nouveau_fence(pfence);
+   if (!fence)
+      return -1;
+
+   if (fence->sync_fd >= 0)
+      return os_dupfd_cloexec(fence->sync_fd);
+
+   struct nouveau_screen *screen = nouveau_screen(pscreen);
+   int dev_fd = screen->drm->fd;
+
+   simple_mtx_lock(&screen->fence.lock);
+   bool kicked = nouveau_fence_kick(fence);
+   simple_mtx_unlock(&screen->fence.lock);
+   if (!kicked)
+      return -1;
+
+#ifdef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+   if (fence->bo) {
+      int dmabuf_fd = -1;
+      if (drmPrimeHandleToFD(dev_fd, fence->bo->handle, DRM_CLOEXEC, &dmabuf_fd) == 0) {
+         struct dma_buf_export_sync_file exp = {
+            .flags = DMA_BUF_SYNC_RW,
+            .fd = -1,
+         };
+         int ret = ioctl(dmabuf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exp);
+         close(dmabuf_fd);
+         if (ret == 0 && exp.fd >= 0)
+            return exp.fd;
+      }
+   }
+#endif
+
+   /* Fallback: wait for GPU completion and export a signaled DRM syncobj sync_file */
+   if (!nouveau_fence_wait(fence, NULL))
+      return -1;
+
+   uint32_t handle = 0;
+   if (drmSyncobjCreate(dev_fd, DRM_SYNCOBJ_CREATE_SIGNALED, &handle) != 0)
+      return -1;
+   int out_fd = -1;
+   drmSyncobjExportSyncFile(dev_fd, handle, &out_fd);
+   drmSyncobjDestroy(dev_fd, handle);
+   return out_fd;
 }
 
 bool
