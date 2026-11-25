@@ -40,7 +40,7 @@ nvc0_decoder_setup_ppp(struct nouveau_vp3_decoder *dec,
       { NULL, NOUVEAU_BO_WR | NOUVEAU_BO_VRAM },
       { NULL, NOUVEAU_BO_WR | NOUVEAU_BO_VRAM },
       { dec->ref_bo, NOUVEAU_BO_RD | NOUVEAU_BO_VRAM },
-      { dec->fence_bo, NOUVEAU_BO_RDWR | NOUVEAU_BO_GART },
+      { dec->fence_bo, NOUVEAU_BO_WR | NOUVEAU_BO_GART },
    };
    unsigned num_refs = ARRAY_SIZE(bo_refs);
 
@@ -50,13 +50,6 @@ nvc0_decoder_setup_ppp(struct nouveau_vp3_decoder *dec,
    }
 
    PUSH_REFN(push, bo_refs, num_refs);
-
-   /* GPU-side wait for VP completion on fence_bo + 0x10 */
-   BEGIN_NVC0(push, SUBC_PPP(NV84_SUBCHAN_SEMAPHORE_ADDRESS_HIGH), 4);
-   PUSH_DATAh(push, dec->fence_bo->offset + 0x10);
-   PUSH_DATA (push, dec->fence_bo->offset + 0x10);
-   PUSH_DATA (push, comm_seq);
-   PUSH_DATA (push, (1 << 12) | NV84_SUBCHAN_SEMAPHORE_TRIGGER_ACQUIRE_GEQUAL);
 
    nouveau_vp3_ycbcr_offsets(dec, &y2, &cbcr, &cbcr2);
 
@@ -108,7 +101,7 @@ nvc0_decoder_ppp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
    struct nouveau_pushbuf *push = dec->pushbuf[2];
    unsigned ppp_caps = 0x10;
 
-   PUSH_SPACE_EX(push, 40, 4, 0);
+   PUSH_SPACE_EX(push, 32, 4, 0);
 
    switch (codec) {
    case PIPE_VIDEO_FORMAT_MPEG12: {

@@ -83,7 +83,7 @@ nvc0_decoder_vp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
       { inter_bo, NOUVEAU_BO_WR | NOUVEAU_BO_VRAM },
       { dec->ref_bo, NOUVEAU_BO_WR | NOUVEAU_BO_VRAM },
       { bsp_bo, NOUVEAU_BO_RD | NOUVEAU_BO_VRAM },
-      { dec->fence_bo, NOUVEAU_BO_RDWR | NOUVEAU_BO_GART },
+      { dec->fence_bo, NOUVEAU_BO_WR | NOUVEAU_BO_GART },
       { dec->fw_bo, NOUVEAU_BO_RD | NOUVEAU_BO_VRAM },
    };
    int num_refs = ARRAY_SIZE(bo_refs) - !dec->fw_bo;
@@ -115,16 +115,9 @@ nvc0_decoder_vp(struct nouveau_vp3_decoder *dec, union pipe_desc desc,
          nvc0_decoder_kick_ref(dec, target);
    }
 
-   PUSH_SPACE_EX(push, 40 + codec_extra, num_refs, 0);
+   PUSH_SPACE_EX(push, 32 + codec_extra, num_refs, 0);
 
    PUSH_REFN(push, bo_refs, num_refs);
-
-   /* GPU-side wait for BSP completion on fence_bo + 0x00 */
-   BEGIN_NVC0(push, SUBC_VP(NV84_SUBCHAN_SEMAPHORE_ADDRESS_HIGH), 4);
-   PUSH_DATAh(push, dec->fence_bo->offset);
-   PUSH_DATA (push, dec->fence_bo->offset);
-   PUSH_DATA (push, comm_seq);
-   PUSH_DATA (push, (1 << 12) | NV84_SUBCHAN_SEMAPHORE_TRIGGER_ACQUIRE_GEQUAL);
 
    bsp_addr = bsp_bo->offset >> 8;
 #if NOUVEAU_VP3_DEBUG_FENCE

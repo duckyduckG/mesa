@@ -67,11 +67,18 @@ nvc0_decoder_flush(struct pipe_video_codec *decoder)
 {
    struct nouveau_vp3_decoder *dec = (struct nouveau_vp3_decoder *)decoder;
 
-   if (dec->fence_map && dec->fence_seq) {
-      unsigned wait_idx = dec->used_progressive ? 12 : 8;
-      unsigned tries = 0;
-      while (dec->fence_seq > dec->fence_map[wait_idx] && tries++ < 50000)
-         usleep(50);
+   if (dec->fence_bo)
+      nouveau_bo_wait(dec->fence_bo, NOUVEAU_BO_RDWR, dec->client);
+
+   if (dec->used_progressive && dec->base.context) {
+      struct pipe_fence_handle *fence = NULL;
+      struct pipe_screen *pscreen = dec->base.context->screen;
+      dec->base.context->flush(dec->base.context, &fence, 0);
+      if (fence) {
+         pscreen->fence_finish(pscreen, dec->base.context, fence,
+                               OS_TIMEOUT_INFINITE);
+         pscreen->fence_reference(pscreen, &fence, NULL);
+      }
    }
 }
 
@@ -137,12 +144,14 @@ nvc0_decoder_end_frame(struct pipe_video_codec *decoder,
 
    /* did we decode bitstream correctly? */
    assert(ret == 2);
+   if (ret != 2)
+      return -1;
 
    nvc0_decoder_vp(dec, desc, video_target, comm_seq, vp_caps, is_ref, refs);
 
    if (!video_target->interlaced) {
-      struct nvc0_context *nvc0 = nvc0_context(dec->base.context);
-      struct nouveau_pushbuf *push3d = nvc0->base.pushbuf;
+      struct pipe_fence_handle *fence = NULL;
+      struct pipe_screen *pscreen = dec->base.context->screen;
       unsigned slot = comm_seq % NOUVEAU_VP3_VIDEO_QDEPTH;
       struct u_rect src_rect = { 0, video_target->width, 0, video_target->height };
       struct u_rect dst_rect = { 0, video_target->width, 0, video_target->height };
@@ -154,32 +163,19 @@ nvc0_decoder_end_frame(struct pipe_video_codec *decoder,
       nvc0_decoder_ppp(dec, desc, (struct nouveau_vp3_video_buffer *)dec->ppp_buf[slot],
                        video_target, comm_seq);
 
-      /* GPU-side wait on 3D channel for MSPPP completion (fence_bo + 0x20) */
-      PUSH_SPACE(push3d, 5);
-      PUSH_REF1 (push3d, dec->fence_bo, NOUVEAU_BO_GART | NOUVEAU_BO_RD);
-      BEGIN_NVC0(push3d, SUBC_3D(NV84_SUBCHAN_SEMAPHORE_ADDRESS_HIGH), 4);
-      PUSH_DATAh(push3d, dec->fence_bo->offset + 0x20);
-      PUSH_DATA (push3d, dec->fence_bo->offset + 0x20);
-      PUSH_DATA (push3d, comm_seq);
-      PUSH_DATA (push3d, (1 << 12) | NV84_SUBCHAN_SEMAPHORE_TRIGGER_ACQUIRE_GEQUAL);
-
-      /* Weave interlaced PPP scratch buffer into progressive target */
+      /* PPP already completed on CPU (DEBUG_FENCE=1); weave directly on 3D */
       vl_compositor_yuv_deint_full(&dec->cstate, &dec->compositor,
                                    dec->ppp_buf[slot], video_target,
                                    &src_rect, &dst_rect,
                                    VL_COMPOSITOR_WEAVE);
 
-      /* Release 3D semaphore at fence_bo + 0x30 so bsp_begin knows ppp_buf[slot] is free */
-      PUSH_SPACE(push3d, 5);
-      PUSH_REF1 (push3d, dec->fence_bo, NOUVEAU_BO_GART | NOUVEAU_BO_WR);
-      BEGIN_NVC0(push3d, SUBC_3D(NV84_SUBCHAN_SEMAPHORE_ADDRESS_HIGH), 4);
-      PUSH_DATAh(push3d, dec->fence_bo->offset + 0x30);
-      PUSH_DATA (push3d, dec->fence_bo->offset + 0x30);
-      PUSH_DATA (push3d, comm_seq);
-      PUSH_DATA (push3d, NV84_SUBCHAN_SEMAPHORE_TRIGGER_WRITE_LONG);
-
-      /* Kick 3D channel immediately so DRM dma_fence attaches to target BOs */
-      dec->base.context->flush(dec->base.context, NULL, 0);
+      /* Wait for weave completion so ppp_buf[slot] is idle and target is ready */
+      dec->base.context->flush(dec->base.context, &fence, 0);
+      if (fence) {
+         pscreen->fence_finish(pscreen, dec->base.context, fence,
+                               OS_TIMEOUT_INFINITE);
+         pscreen->fence_reference(pscreen, &fence, NULL);
+      }
    } else {
       nvc0_decoder_ppp(dec, desc, (struct nouveau_vp3_video_buffer *)video_target,
                        video_target, comm_seq);
@@ -391,7 +387,6 @@ nvc0_create_decoder(struct pipe_context *context,
    BO_MAP(screen, dec->fence_bo, NOUVEAU_BO_RDWR, screen->client);
    dec->fence_map = dec->fence_bo->map;
    dec->fence_map[0] = dec->fence_map[4] = dec->fence_map[8] = 0;
-   dec->fence_map[12] = dec->fence_seq;
    dec->comm = (struct comm *)(dec->fence_map + (COMM_OFFSET/sizeof(*dec->fence_map)));
 
    /* Initialize engine semaphores on BSP, VP, and PPP */

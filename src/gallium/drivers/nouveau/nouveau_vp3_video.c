@@ -207,13 +207,23 @@ nouveau_vp3_decoder_destroy(struct pipe_video_codec *decoder)
    struct nouveau_vp3_decoder *dec = (struct nouveau_vp3_decoder *)decoder;
    int i;
 
-   /* Wait for any in-flight GPU decode work before freeing BOs */
-   if (dec->fence_map && dec->fence_seq) {
-      unsigned wait_idx = dec->used_progressive ? 12 : 8;
-      unsigned tries = 0;
-      while (dec->fence_seq > dec->fence_map[wait_idx] && tries++ < 5000)
-         usleep(100);
+   /* Drain 3D weave work before freeing scratch buffers or channels */
+   if (dec->used_progressive && dec->base.context) {
+      struct pipe_fence_handle *fence = NULL;
+      struct pipe_screen *pscreen = dec->base.context->screen;
+      dec->base.context->flush(dec->base.context, &fence, 0);
+      if (fence) {
+         pscreen->fence_finish(pscreen, dec->base.context, fence,
+                               OS_TIMEOUT_INFINITE);
+         pscreen->fence_reference(pscreen, &fence, NULL);
+      }
    }
+
+   /* Retire all kernel dma_fences on decoder channels before CHANNEL_FREE */
+   if (dec->fence_bo)
+      nouveau_bo_wait(dec->fence_bo, NOUVEAU_BO_RDWR, dec->client);
+   if (dec->ref_bo)
+      nouveau_bo_wait(dec->ref_bo, NOUVEAU_BO_RDWR, dec->client);
 
    for (i = 0; i < NOUVEAU_VP3_VIDEO_QDEPTH; ++i) {
       if (dec->ppp_buf[i])

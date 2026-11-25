@@ -38,21 +38,6 @@ nvc0_decoder_bsp_begin(struct nouveau_vp3_decoder *dec, unsigned comm_seq)
    struct nouveau_bo *bsp_bo = dec->bsp_bo[comm_seq % NOUVEAU_VP3_VIDEO_QDEPTH];
    unsigned ret = 0;
 
-   /* Wait for the previous frame using this pipeline slot to finish VP (and
-    * 3D weave if progressive) before overwriting bsp_bo / inter_bo / ppp_buf.
-    */
-   if (dec->fence_map && comm_seq > NOUVEAU_VP3_VIDEO_QDEPTH) {
-      uint32_t wait_seq = comm_seq - NOUVEAU_VP3_VIDEO_QDEPTH;
-      unsigned tries = 0;
-      while (dec->fence_map[4] < wait_seq && tries++ < 50000)
-         usleep(50);
-      if (dec->used_progressive) {
-         tries = 0;
-         while (dec->fence_map[12] < wait_seq && tries++ < 50000)
-            usleep(50);
-      }
-   }
-
    ret = BO_MAP(screen, bsp_bo, NOUVEAU_BO_WR, dec->client);
    if (ret) {
       debug_printf("map failed: %i %s\n", ret, strerror(-ret));
