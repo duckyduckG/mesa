@@ -6101,15 +6101,43 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
          pipeline->shaders[MESA_SHADER_COMPUTE];
       tu_cs_emit_state_ib(&cmd->cs,
                           pipeline->shaders[MESA_SHADER_COMPUTE]->state);
+      struct tu_shader *cs_shader = pipeline->shaders[MESA_SHADER_COMPUTE];
       if (cmd->vk.pool &&
           (cmd->vk.pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT) &&
-          pipeline->shaders[MESA_SHADER_COMPUTE]->secure_pvtmem_bo &&
+          cs_shader->secure_pvtmem_bo &&
           cmd->device->physical_device->info->chip >= 6) {
-         tu_cs_reserve_space(&cmd->cs, 3);
+         tu_cs_reserve_space(&cmd->cs, 12);
          tu_cs_emit_regs(
             &cmd->cs,
-            A6XX_SP_CS_PVT_MEM_BASE(
-               .qword = pipeline->shaders[MESA_SHADER_COMPUTE]->secure_pvtmem_bo->iova));
+            A6XX_SP_CS_PVT_MEM_PARAM(.memsizeperitem = cs_shader->secure_pvtmem_per_fiber),
+            A6XX_SP_CS_PVT_MEM_BASE(.qword = cs_shader->secure_pvtmem_bo->iova),
+            A6XX_SP_CS_PVT_MEM_SIZE(.totalpvtmemsize = cs_shader->secure_pvtmem_per_sp,
+                                    .perwavememlayout = cs_shader->secure_pvtmem_per_wave));
+         tu_cs_emit_regs(
+            &cmd->cs,
+            A6XX_SP_CS_PVT_MEM_STACK_OFFSET(.offset = cs_shader->secure_pvtmem_per_sp));
+         if (cs_shader->secure_pvtmem_single_sp &&
+             cmd->device->physical_device->info->chip == 6) {
+            const struct ir3_shader_variant *v = cs_shader->variant;
+            enum a6xx_threadsize thrsz =
+               (v && v->info.double_threadsize) ? THREAD128 : THREAD64;
+            enum a6xx_threadsize thrsz_cs =
+               cmd->device->physical_device->info->props.supports_double_threadsize
+                  ? thrsz
+                  : THREAD128;
+            tu_cs_emit_regs(
+               &cmd->cs,
+               SP_CS_WGE_CNTL(A6XX, .linearlocalidregid = regid(63, 0),
+                              .single_sp_core = true,
+                              .threadsize = thrsz_cs));
+            if (cmd->device->physical_device->info->props.has_lpac) {
+               tu_cs_emit_regs(
+                  &cmd->cs,
+                  SP_CS_WIE_CNTL_1(A6XX, .linearlocalidregid = regid(63, 0),
+                                   .single_sp_core = true,
+                                   .threadsize = thrsz));
+            }
+         }
       }
       cmd->state.compute_load_state = pipeline->load_state;
       if (cmd->device->physical_device->info->chip == 5)

@@ -108,6 +108,10 @@ struct tu_shader
    struct tu_cs cs;
    struct tu_bo *pvtmem_bo;
    struct tu_bo *secure_pvtmem_bo;
+   uint32_t secure_pvtmem_per_fiber;
+   uint32_t secure_pvtmem_per_sp;
+   bool secure_pvtmem_per_wave;
+   bool secure_pvtmem_single_sp;
 
    struct tu_draw_state state;
    struct tu_draw_state safe_const_state;

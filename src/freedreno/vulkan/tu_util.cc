@@ -713,11 +713,10 @@ tu_dbg_fmt_str(VkFormat fmt)
 bool
 tu_dbg_log_enabled(void)
 {
-   static std::atomic<uint32_t> check_counter{0};
-   uint32_t c = check_counter.fetch_add(1, std::memory_order_relaxed);
-   if (unlikely(tu_dbg_log_state == 0 || (c & 0xff) == 0)) {
+   if (unlikely(tu_dbg_log_state == 0)) {
       pthread_mutex_lock(&tu_dbg_log_mutex);
-      tu_dbg_log_refresh_locked();
+      if (tu_dbg_log_state == 0)
+         tu_dbg_log_refresh_locked();
       pthread_mutex_unlock(&tu_dbg_log_mutex);
    }
    return tu_dbg_log_state > 0;

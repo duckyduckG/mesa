@@ -50,10 +50,21 @@ safe_ioctl(int fd, unsigned long request, void *arg)
 static int
 kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
 {
+   uint32_t kgsl_prio = 8;
+   if (queue->priority == 0)
+      kgsl_prio = 4;
+   else if (queue->priority >= 2)
+      kgsl_prio = 12;
+
+   uint32_t base_flags = KGSL_CONTEXT_SAVE_GMEM |
+                         KGSL_CONTEXT_NO_GMEM_ALLOC |
+                         KGSL_CONTEXT_PREAMBLE |
+                         (KGSL_CONTEXT_TYPE_VK << KGSL_CONTEXT_TYPE_SHIFT) |
+                         ((kgsl_prio << KGSL_CONTEXT_PRIORITY_SHIFT) &
+                          KGSL_CONTEXT_PRIORITY_MASK);
+
    struct kgsl_drawctxt_create req = {
-      .flags = KGSL_CONTEXT_SAVE_GMEM |
-              KGSL_CONTEXT_NO_GMEM_ALLOC |
-              KGSL_CONTEXT_PREAMBLE,
+      .flags = base_flags,
    };
 
    int ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
@@ -65,10 +76,7 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
 
    if (queue->vk.flags & VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT) {
       struct kgsl_drawctxt_create sec_req = {
-         .flags = KGSL_CONTEXT_SAVE_GMEM |
-                  KGSL_CONTEXT_NO_GMEM_ALLOC |
-                  KGSL_CONTEXT_PREAMBLE |
-                  KGSL_CONTEXT_SECURE,
+         .flags = base_flags | KGSL_CONTEXT_SECURE,
       };
       ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &sec_req);
       if (ret) {
@@ -1253,7 +1261,8 @@ kgsl_syncobj_merge(struct tu_device *device,
          continue;
       }
 
-      if (ret.state == KGSL_SYNCOBJ_STATE_TS && sync->state == KGSL_SYNCOBJ_STATE_TS && ret.queue == sync->queue) {
+      if (ret.state == KGSL_SYNCOBJ_STATE_TS && sync->state == KGSL_SYNCOBJ_STATE_TS &&
+          ret.queue == sync->queue && ret.context_id == sync->context_id) {
          /* On the same queue we can pick the highest TS, since we wait for all. */
          ret.timestamp = max_ts(ret.timestamp, sync->timestamp);
          continue;
@@ -1585,13 +1594,18 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
       }
 
       struct kgsl_syncobj last_submit_sync;
-      if (queue->fence >= 0)
+      if (queue->fence >= 0) {
+         uint32_t last_ctx_id =
+            (queue->secure_msm_queue_id && queue->last_submit_protected)
+               ? queue->secure_msm_queue_id
+               : queue->msm_queue_id;
          last_submit_sync = (struct kgsl_syncobj) {
             .state = KGSL_SYNCOBJ_STATE_TS,
             .queue = queue,
+            .context_id = last_ctx_id,
             .timestamp = queue->fence,
          };
-      else
+      } else
          last_submit_sync = (struct kgsl_syncobj) {
             .state = KGSL_SYNCOBJ_STATE_SIGNALED,
          };
@@ -2049,7 +2063,7 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
 
    device->has_raytracing = tu_kgsl_get_raytracing(fd);
 
-   device->submitqueue_priority_count = 1;
+   device->submitqueue_priority_count = 3;
    
    device->timeline_type = vk_sync_timeline_get_type(&vk_kgsl_sync_type);
 

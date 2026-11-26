@@ -313,6 +313,7 @@ struct tu_pvtmem_bo {
       mtx_t mtx;
       struct tu_bo *bo;
       uint32_t per_fiber_size, per_sp_size;
+      bool single_sp;
 };
 
 struct tu_virtio_device;

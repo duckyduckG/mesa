@@ -1087,6 +1087,69 @@ tu_android_get_wsi_memory(struct tu_device *dev,
 
    return VK_SUCCESS;
 }
+
+static bool
+tu_swapchain_format_supports_ubwc(struct tu_device *dev,
+                                  VkFormat format,
+                                  VkImageUsageFlags imageUsage)
+{
+   if (dev->physical_device->info->chip < 6 || TU_DEBUG(NOUBWC))
+      return false;
+
+   if (imageUsage & VK_IMAGE_USAGE_STORAGE_BIT)
+      return false;
+
+   switch (format) {
+   case VK_FORMAT_R8G8B8A8_UNORM:
+   case VK_FORMAT_R8G8B8A8_SRGB:
+   case VK_FORMAT_B8G8R8A8_UNORM:
+   case VK_FORMAT_B8G8R8A8_SRGB:
+   case VK_FORMAT_R5G6B5_UNORM_PACK16:
+   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+   case VK_FORMAT_R16G16B16A16_SFLOAT:
+      return true;
+   default:
+      return false;
+   }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetSwapchainGrallocUsageANDROID(VkDevice _device,
+                                   VkFormat format,
+                                   VkImageUsageFlags imageUsage,
+                                   int *grallocUsage)
+{
+   VK_FROM_HANDLE(tu_device, dev, _device);
+   VkResult result = vk_common_GetSwapchainGrallocUsageANDROID(
+      _device, format, imageUsage, grallocUsage);
+   if (result == VK_SUCCESS &&
+       tu_swapchain_format_supports_ubwc(dev, format, imageUsage)) {
+      *grallocUsage |= 0x10000000;
+   }
+   return result;
+}
+
+#if ANDROID_API_LEVEL >= 26
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetSwapchainGrallocUsage2ANDROID(
+   VkDevice _device,
+   VkFormat format,
+   VkImageUsageFlags imageUsage,
+   VkSwapchainImageUsageFlagsANDROID swapchainImageUsage,
+   uint64_t *grallocConsumerUsage,
+   uint64_t *grallocProducerUsage)
+{
+   VK_FROM_HANDLE(tu_device, dev, _device);
+   VkResult result = vk_common_GetSwapchainGrallocUsage2ANDROID(
+      _device, format, imageUsage, swapchainImageUsage,
+      grallocConsumerUsage, grallocProducerUsage);
+   if (result == VK_SUCCESS &&
+       tu_swapchain_format_supports_ubwc(dev, format, imageUsage)) {
+      *grallocProducerUsage |= 0x10000000ULL;
+   }
+   return result;
+}
+#endif
 #endif /* VK_USE_PLATFORM_ANDROID_KHR */
 
 VKAPI_ATTR VkResult VKAPI_CALL

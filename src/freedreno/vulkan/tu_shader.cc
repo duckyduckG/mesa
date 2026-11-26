@@ -3694,34 +3694,54 @@ tu_setup_pvtmem(struct tu_device *dev,
    shader->pvtmem_bo = tu_bo_get_ref(pvtmem_bo->bo);
    config->iova = shader->pvtmem_bo->iova;
 
-   uint32_t sec_per_fiber = pvtmem_bo->per_fiber_size;
-   uint32_t sec_per_sp = pvtmem_bo->per_sp_size;
-
    mtx_unlock(&pvtmem_bo->mtx);
 
    if (dev->vk.enabled_features.protectedMemory) {
+      uint32_t req_per_fiber = align(pvtmem_bytes, 512);
       struct tu_pvtmem_bo *sec_bo =
          per_wave ? &dev->secure_wave_pvtmem_bo : &dev->secure_fiber_pvtmem_bo;
       mtx_lock(&sec_bo->mtx);
-      if (sec_bo->per_fiber_size < sec_per_fiber) {
-         if (sec_bo->bo)
+      if (sec_bo->per_fiber_size < req_per_fiber) {
+         if (sec_bo->bo) {
             tu_bo_finish(dev, sec_bo->bo);
-         sec_bo->per_fiber_size = sec_per_fiber;
-         sec_bo->per_sp_size = sec_per_sp;
-         uint32_t total_size =
-            dev->physical_device->info->num_sp_cores * sec_bo->per_sp_size;
+            sec_bo->bo = NULL;
+         }
+         uint32_t sec_per_sp =
+            align(req_per_fiber * dev->physical_device->info->fibers_per_sp,
+                  1 << 12);
+         uint32_t num_sp = dev->physical_device->info->num_sp_cores;
+         uint32_t total_size = num_sp * sec_per_sp;
+         bool single_sp = false;
          VkResult sec_res = tu_bo_init_new(
             dev, NULL, &sec_bo->bo, total_size,
             static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_INTERNAL_RESOURCE |
                                                 TU_BO_ALLOC_PROTECTED),
             "secure_pvtmem");
-         if (sec_res != VK_SUCCESS) {
+         if (sec_res != VK_SUCCESS && num_sp > 1) {
+            single_sp = true;
+            sec_res = tu_bo_init_new(
+               dev, NULL, &sec_bo->bo, sec_per_sp,
+               static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_INTERNAL_RESOURCE |
+                                                   TU_BO_ALLOC_PROTECTED),
+               "secure_pvtmem");
+         }
+         if (sec_res == VK_SUCCESS) {
+            sec_bo->per_fiber_size = req_per_fiber;
+            sec_bo->per_sp_size = sec_per_sp;
+            sec_bo->single_sp = single_sp;
+         } else {
             sec_bo->per_fiber_size = 0;
             sec_bo->per_sp_size = 0;
+            sec_bo->single_sp = false;
          }
       }
-      if (sec_bo->bo)
+      if (sec_bo->bo) {
          shader->secure_pvtmem_bo = tu_bo_get_ref(sec_bo->bo);
+         shader->secure_pvtmem_per_fiber = sec_bo->per_fiber_size;
+         shader->secure_pvtmem_per_sp = sec_bo->per_sp_size;
+         shader->secure_pvtmem_per_wave = per_wave;
+         shader->secure_pvtmem_single_sp = sec_bo->single_sp;
+      }
       mtx_unlock(&sec_bo->mtx);
    }
 
