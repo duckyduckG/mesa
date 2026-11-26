@@ -63,11 +63,21 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
                          ((kgsl_prio << KGSL_CONTEXT_PRIORITY_SHIFT) &
                           KGSL_CONTEXT_PRIORITY_MASK);
 
+   if (dev->physical_device->info->chip >= 6) {
+      base_flags |= (KGSL_CONTEXT_PREEMPT_STYLE_FINEGRAIN <<
+                     KGSL_CONTEXT_PREEMPT_STYLE_SHIFT);
+   }
+
    struct kgsl_drawctxt_create req = {
       .flags = base_flags,
    };
 
    int ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
+   if (ret && (base_flags & KGSL_CONTEXT_PREEMPT_STYLE_MASK)) {
+      base_flags &= ~KGSL_CONTEXT_PREEMPT_STYLE_MASK;
+      req.flags = base_flags;
+      ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
+   }
    if (ret)
       return ret;
 
