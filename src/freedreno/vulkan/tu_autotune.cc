@@ -339,7 +339,8 @@ tu_autotune::get_supported_mod_flags(tu_device *device) const
 {
    uint32_t supported_mod_flags =
       static_cast<uint32_t>(mod_flag::BIG_GMEM) | static_cast<uint32_t>(mod_flag::TUNE_SMALL);
-   if (device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
+   if (device->physical_device->info->chip >= 6 &&
+       device->physical_device->info->props.max_draw_states > TU_DRAW_STATE_AT_WRITE_RP_HASH &&
        device->physical_device->is_perf_cntr_selectable) {
       supported_mod_flags |= static_cast<uint32_t>(mod_flag::PREEMPT_OPTIMIZE);
    }
@@ -592,6 +593,14 @@ struct tu_autotune::rp_entry {
 
    void emit_metric_samples_start(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint64_t start_iova)
    {
+      if (cmd->device->physical_device->info->chip == 5) {
+         tu5_emit_sample_counter_cntl(cs);
+         tu5_emit_sample_counter_addr(cs, start_iova);
+         tu_cs_emit_pkt7(cs, CP_EVENT_WRITE, 1);
+         tu_cs_emit(cs, ZPASS_DONE);
+         return;
+      }
+
       tu_cs_emit_regs(cs, A6XX_RB_SAMPLE_COUNTER_CNTL(.copy = true));
       if (cmd->device->physical_device->info->props.has_event_write_sample_count) {
          tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 3);
@@ -618,6 +627,14 @@ struct tu_autotune::rp_entry {
 
    void emit_metric_samples_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs, uint64_t start_iova, uint64_t end_iova)
    {
+      if (cmd->device->physical_device->info->chip == 5) {
+         tu5_emit_sample_counter_cntl(cs);
+         tu5_emit_sample_counter_addr(cs, end_iova);
+         tu_cs_emit_pkt7(cs, CP_EVENT_WRITE, 1);
+         tu_cs_emit(cs, ZPASS_DONE);
+         return;
+      }
+
       tu_cs_emit_regs(cs, A6XX_RB_SAMPLE_COUNTER_CNTL(.copy = true));
       if (cmd->device->physical_device->info->props.has_event_write_sample_count) {
          /* If the renderpass contains ZPASS_DONE events we emit a fake ZPASS_DONE event here, composing a pair of these

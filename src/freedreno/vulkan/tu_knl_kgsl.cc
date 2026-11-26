@@ -56,9 +56,10 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
    else if (queue->priority >= 2)
       kgsl_prio = 12;
 
-   uint32_t base_flags = KGSL_CONTEXT_SAVE_GMEM |
-                         KGSL_CONTEXT_NO_GMEM_ALLOC |
-                         KGSL_CONTEXT_PREAMBLE |
+   uint32_t min_flags = KGSL_CONTEXT_SAVE_GMEM |
+                        KGSL_CONTEXT_NO_GMEM_ALLOC |
+                        KGSL_CONTEXT_PREAMBLE;
+   uint32_t base_flags = min_flags |
                          (KGSL_CONTEXT_TYPE_VK << KGSL_CONTEXT_TYPE_SHIFT) |
                          ((kgsl_prio << KGSL_CONTEXT_PRIORITY_SHIFT) &
                           KGSL_CONTEXT_PRIORITY_MASK);
@@ -75,6 +76,11 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
    int ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
    if (ret && (base_flags & KGSL_CONTEXT_PREEMPT_STYLE_MASK)) {
       base_flags &= ~KGSL_CONTEXT_PREEMPT_STYLE_MASK;
+      req.flags = base_flags;
+      ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
+   }
+   if (ret && base_flags != min_flags) {
+      base_flags = min_flags;
       req.flags = base_flags;
       ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
    }

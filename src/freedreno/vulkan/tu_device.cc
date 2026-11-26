@@ -4579,7 +4579,7 @@ tu_GetDeviceFaultInfoEXT(VkDevice _device,
    }
 
    if (pFaultInfo->pVendorBinaryData) {
-      const struct vk_app_info *app = &device->vk.base.instance->app_info;
+      const struct vk_app_info *app = &device->instance->vk.app_info;
       VkDeviceFaultVendorBinaryHeaderVersionOneEXT header = {
          .headerSize = sizeof(header),
          .headerVersion = VK_DEVICE_FAULT_VENDOR_BINARY_HEADER_VERSION_ONE_EXT,

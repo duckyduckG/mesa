@@ -328,7 +328,11 @@ tu5_emit_mrt0(struct tu_cs *cs,
               uint32_t mrt_buf_info,
               uint32_t pitch,
               uint32_t array_pitch,
-              uint64_t va)
+              uint64_t va,
+              bool ubwc = false,
+              uint64_t flag_va = 0,
+              uint32_t flag_pitch = 0,
+              uint32_t flag_array_pitch = 0)
 {
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
    tu_cs_emit(cs, mrt_buf_info);
@@ -337,12 +341,20 @@ tu5_emit_mrt0(struct tu_cs *cs,
    tu_cs_emit_qw(cs, va);
 
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_MRT_FLAG_BUFFER_ADDR(0), 4);
-   tu_cs_emit_qw(cs, 0);
-   tu_cs_emit(cs, 0);
-   tu_cs_emit(cs, 0);
+   if (ubwc) {
+      tu_cs_emit_qw(cs, flag_va);
+      tu_cs_emit(cs, A5XX_RB_MRT_FLAG_BUFFER_PITCH(flag_pitch));
+      tu_cs_emit(cs, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(flag_array_pitch));
+   } else {
+      tu_cs_emit_qw(cs, 0);
+      tu_cs_emit(cs, 0);
+      tu_cs_emit(cs, 0);
+   }
 
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_RENDER_CNTL, 1);
-   tu_cs_emit(cs, 0x8);
+   tu_cs_emit(cs, 0x8 |
+                  COND(ubwc, A5XX_RB_RENDER_CNTL_FLAG_MRTS(1) |
+                             A5XX_RB_RENDER_CNTL_FLAG_MRTS2(1)));
 }
 
 void
@@ -396,7 +408,10 @@ tu5_r3d_src(struct tu_cmd_buffer *cmd,
       tu5_desc_set_identity_swiz(desc);
    }
 
-   tu5_r3d_src_common(cs, desc, iview->layer_size * layer, filter);
+   uint64_t layer_off = iview->ubwc_enabled
+      ? (uint64_t) iview->ubwc_layer_size * layer
+      : (uint64_t) iview->layer_size * layer;
+   tu5_r3d_src_common(cs, desc, layer_off, filter);
 }
 
 void
@@ -457,7 +472,10 @@ tu5_r3d_src_load(struct tu_cmd_buffer *cmd,
    }
 
    tu5_desc_set_identity_swiz(desc);
-   tu5_r3d_src_common(cs, desc, iview->layer_size * layer, filter);
+   uint64_t layer_off = iview->ubwc_enabled
+      ? (uint64_t) iview->ubwc_layer_size * layer
+      : (uint64_t) iview->layer_size * layer;
+   tu5_r3d_src_common(cs, desc, layer_off, filter);
 }
 
 void
@@ -485,7 +503,11 @@ tu5_r3d_dst(struct tu_cs *cs,
    }
 
    tu5_emit_mrt0(cs, mrt_buf_info, iview->pitch, iview->layer_size,
-                 tu_layer_address(iview, layer));
+                 tu_layer_address(iview, layer), iview->ubwc_enabled,
+                 iview->ubwc_enabled
+                    ? iview->ubwc_addr + (uint64_t) layer * iview->ubwc_layer_size
+                    : 0,
+                 iview->FLAG_BUFFER_PITCH, iview->ubwc_layer_size);
 }
 
 void
@@ -835,12 +857,22 @@ tu5_emit_blit_dst_and_resolve(struct tu_cmd_buffer *cmd,
                               uint64_t dst_addr,
                               uint32_t dst_pitch,
                               uint32_t dst_layer_size,
-                              uint32_t clear_cntl)
+                              uint32_t clear_cntl,
+                              bool ubwc = false,
+                              uint64_t flag_addr = 0,
+                              uint32_t flag_pitch = 0,
+                              uint32_t flag_layer_size = 0)
 {
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_BLIT_FLAG_DST, 4);
-   tu_cs_emit_qw(cs, 0);
-   tu_cs_emit(cs, 0);
-   tu_cs_emit(cs, 0);
+   if (ubwc) {
+      tu_cs_emit_qw(cs, flag_addr);
+      tu_cs_emit(cs, A5XX_RB_BLIT_FLAG_DST_PITCH(flag_pitch));
+      tu_cs_emit(cs, A5XX_RB_BLIT_FLAG_DST_ARRAY_PITCH(flag_layer_size));
+   } else {
+      tu_cs_emit_qw(cs, 0);
+      tu_cs_emit(cs, 0);
+      tu_cs_emit(cs, 0);
+   }
 
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_RESOLVE_CNTL_3, 5);
    tu_cs_emit(cs, resolve_cntl_3);
@@ -866,8 +898,16 @@ tu5_emit_mem2gmem_mrt0_blit(struct tu_cmd_buffer *cmd,
                             uint32_t src_layer_size,
                             uint64_t gmem_dst,
                             uint32_t gmem_pitch,
-                            uint32_t gmem_layer_size)
+                            uint32_t gmem_layer_size,
+                            bool ubwc = false,
+                            uint64_t flag_addr = 0,
+                            uint32_t flag_pitch = 0,
+                            uint32_t flag_layer_size = 0)
 {
+   tu_cs_emit_pkt4(cs, REG_A5XX_RB_RENDER_CNTL, 1);
+   tu_cs_emit(cs, COND(ubwc, A5XX_RB_RENDER_CNTL_FLAG_MRTS(1) |
+                             A5XX_RB_RENDER_CNTL_FLAG_MRTS2(1)));
+
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
    tu_cs_emit(cs, buf_info);
    tu_cs_emit(cs, A5XX_RB_MRT_PITCH(src_pitch));
@@ -875,9 +915,15 @@ tu5_emit_mem2gmem_mrt0_blit(struct tu_cmd_buffer *cmd,
    tu_cs_emit_qw(cs, src_addr);
 
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_MRT_FLAG_BUFFER_ADDR(0), 4);
-   tu_cs_emit_qw(cs, 0);
-   tu_cs_emit(cs, 0);
-   tu_cs_emit(cs, 0);
+   if (ubwc) {
+      tu_cs_emit_qw(cs, flag_addr);
+      tu_cs_emit(cs, A5XX_RB_MRT_FLAG_BUFFER_PITCH(flag_pitch));
+      tu_cs_emit(cs, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(flag_layer_size));
+   } else {
+      tu_cs_emit_qw(cs, 0);
+      tu_cs_emit(cs, 0);
+      tu_cs_emit(cs, 0);
+   }
 
    tu5_emit_blit_dst_and_resolve(cmd, cs, BLIT_MRT0, 0, gmem_dst, gmem_pitch,
                                  gmem_layer_size, 0);
@@ -976,6 +1022,7 @@ tu5_load_gmem_attachment(struct tu_cmd_buffer *cmd,
       buf_info = src_view->RB_MRT_BUF_INFO;
    }
 
+   bool ubwc = !is_zs && src_view->ubwc_enabled;
    uint32_t gmem_pitch = tile_w * att->cpp;
    uint32_t gmem_layer_size = gmem_pitch * tile_h;
    for_each_layer (i, att->used_views, cmd->state.framebuffer->layers) {
@@ -983,7 +1030,12 @@ tu5_load_gmem_attachment(struct tu_cmd_buffer *cmd,
                                   tu_layer_address(src_view, i),
                                   src_view->pitch, src_view->layer_size,
                                   tu_attachment_gmem_offset(cmd, att, i),
-                                  gmem_pitch, gmem_layer_size);
+                                  gmem_pitch, gmem_layer_size, ubwc,
+                                  ubwc ? src_view->ubwc_addr +
+                                            (uint64_t) i * src_view->ubwc_layer_size
+                                       : 0,
+                                  src_view->FLAG_BUFFER_PITCH,
+                                  src_view->ubwc_layer_size);
    }
 }
 
@@ -1069,7 +1121,8 @@ tu5_clear_sysmem_attachment(struct tu_cmd_buffer *cmd,
       return false;
 
    if (vk_format_is_depth_or_stencil(att->format) ||
-       att->format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32)
+       att->format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 ||
+       iview->view.ubwc_enabled)
       return false;
 
    uint32_t clear_vals[4] = {};
@@ -1405,10 +1458,15 @@ tu5_store_gmem_attachment(struct tu_cmd_buffer *cmd,
          tu_cs_emit(cs, 0);
          tu_cs_emit(cs, 0);
 
+         bool ubwc = dview->ubwc_enabled;
+         uint32_t resolve_cntl_3 =
+            ubwc ? 0xf : (0x4 | COND(tiled, A5XX_RB_RESOLVE_CNTL_3_TILED));
          tu5_emit_blit_dst_and_resolve(
-            cmd, cs, BLIT_MRT0, 0x4 | COND(tiled, A5XX_RB_RESOLVE_CNTL_3_TILED),
+            cmd, cs, BLIT_MRT0, resolve_cntl_3,
             tu_layer_address(dview, i), dview->pitch, dview->layer_size,
-            clear_cntl);
+            clear_cntl, ubwc,
+            ubwc ? dview->ubwc_addr + (uint64_t) i * dview->ubwc_layer_size : 0,
+            dview->FLAG_BUFFER_PITCH, dview->ubwc_layer_size);
       }
    }
 

@@ -1404,18 +1404,22 @@ tu_knl_drm_msm_load(struct tu_instance *instance,
    device->has_raytracing = tu_drm_get_param_or(fd, MSM_PARAM_RAYTRACING, &val, false);
    device->has_sparse_prr = tu_drm_get_param_or(fd, MSM_PARAM_HAS_PRR, &val, false);
 
-   device->has_preemption = msm_common_has_preemption(device->local_fd, device->submitqueue_priority_count / 2);
+   device->submitqueue_priority_count = tu_drm_get_param_or(fd, MSM_PARAM_PRIORITIES, &val, 1);
+   assert(device->submitqueue_priority_count >= 1);
 
-   device->is_perf_cntr_selectable = true;
+   if (device->dev_id.gpu_id >= 600) {
+      device->has_preemption = msm_common_has_preemption(device->local_fd, device->submitqueue_priority_count / 2);
+      device->is_perf_cntr_selectable = true;
+   } else {
+      device->has_preemption = false;
+      device->is_perf_cntr_selectable = false;
+   }
 
    /* Even if kernel is new enough, the GPU itself may not support it. */
    device->has_cached_coherent_memory =
       (device->msm_minor_version >= 8) && msm_common_is_memory_type_supported(fd, os_page_size, MSM_BO_CACHED_COHERENT);
 
    tu_drm_set_debuginfo(fd);
-
-   device->submitqueue_priority_count = tu_drm_get_param_or(fd, MSM_PARAM_PRIORITIES, &val, 1);
-   assert(device->submitqueue_priority_count >= 1);
 
    device->ubwc_config.highest_bank_bit = tu_drm_get_param_or(fd, MSM_PARAM_HIGHEST_BANK_BIT, &val, 0);
    device->ubwc_config.bank_swizzle_levels = tu_drm_get_param_or(fd, MSM_PARAM_UBWC_SWIZZLE, &val, ~0);

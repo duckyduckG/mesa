@@ -371,8 +371,18 @@ ubwc_possible(struct tu_device *device,
               uint32_t mip_levels,
               bool use_z24uint_s8uint)
 {
-   if (info->chip < 6)
+   if (info->chip < 5)
       return false;
+
+   if (info->chip == 5) {
+      if (device && device->physical_device->dev_id.gpu_id < 508)
+         return false;
+      if (type != VK_IMAGE_TYPE_2D || mip_levels > 1 ||
+          samples != VK_SAMPLE_COUNT_1_BIT ||
+          vk_format_is_depth_or_stencil(format) ||
+          vk_format_get_plane_count(format) > 1)
+         return false;
+   }
 
    /* TODO: enable for a702 */
    if (info->props.is_a702)
@@ -877,11 +887,6 @@ relayout_planes:
           */
       }
 
-      if constexpr (CHIP == A5XX) {
-         ubwc_enabled = false;
-         force_ubwc = false;
-      }
-
       layout->tile_mode = tile_mode;
       layout->ubwc = ubwc_enabled;
 
@@ -906,8 +911,11 @@ relayout_planes:
       };
 
       if constexpr (CHIP == A5XX) {
-         params.ubwc = false;
-         params.force_ubwc = false;
+         if (image->vk.array_layers > 1 || image->vk.extent.depth > 1 ||
+             image->vk.mip_levels > 1) {
+            params.ubwc = false;
+            params.force_ubwc = false;
+         }
          fdl5_layout_image(layout, &params);
          layout->mip_levels = params.mip_levels;
          if (plane_layouts) {
@@ -918,11 +926,27 @@ relayout_planes:
             if (align(plane_layout.pitch, 1 << layout->pitchalign) != plane_layout.pitch)
                return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
             layout->pitch0 = plane_layout.pitch;
-            layout->slices[0].offset = plane_layout.offset;
-            layout->slices[0].size0 =
-               util_format_get_nblocksy(layout->format, layout->height0) * plane_layout.pitch;
-            layout->layer_size = layout->slices[0].size0;
-            layout->size = plane_layout.offset + layout->layer_size * params.array_size;
+            uint32_t nblocksy =
+               util_format_get_nblocksy(layout->format, layout->height0);
+            if (layout->tile_mode) {
+               uint32_t heightalign =
+                  (layout->cpp == 1 || fdl6_is_r8g8_layout(layout)) ? 32 : 16;
+               nblocksy = align(nblocksy, heightalign);
+            }
+            layout->slices[0].size0 = nblocksy * plane_layout.pitch;
+            if (layout->ubwc) {
+               uint64_t ubwc_total =
+                  layout->ubwc_layer_size * params.array_size * params.depth0;
+               layout->layer_size = align64(layout->slices[0].size0, 4096);
+               layout->ubwc_slices[0].offset = plane_layout.offset;
+               layout->slices[0].offset = plane_layout.offset + ubwc_total;
+               layout->size =
+                  plane_layout.offset + ubwc_total + layout->layer_size * params.array_size;
+            } else {
+               layout->slices[0].offset = plane_layout.offset;
+               layout->layer_size = layout->slices[0].size0;
+               layout->size = plane_layout.offset + layout->layer_size * params.array_size;
+            }
          }
       } else {
          if (!fdl6_layout_image(layout, &device->physical_device->dev_info,
@@ -1093,7 +1117,10 @@ tu_swapchain_format_supports_ubwc(struct tu_device *dev,
                                   VkFormat format,
                                   VkImageUsageFlags imageUsage)
 {
-   if (dev->physical_device->info->chip < 6 || TU_DEBUG(NOUBWC))
+   bool ubwc_hw = dev->physical_device->info->chip >= 6 ||
+                  (dev->physical_device->info->chip == 5 &&
+                   dev->physical_device->dev_id.gpu_id >= 508);
+   if (!ubwc_hw || TU_DEBUG(NOUBWC))
       return false;
 
    if (imageUsage & VK_IMAGE_USAGE_STORAGE_BIT)

@@ -180,11 +180,13 @@ tu5_fill_tex_const(uint32_t dst[6],
    bool linear = !layout->tile_mode;
    struct tu5_native_format tex_fmt = tu5_format_texture(format, linear);
 
+   bool ubwc = fdl_ubwc_enabled(layout, args->base_miplevel);
    uint32_t width = u_minify(layout->width0, args->base_miplevel);
    uint32_t height = u_minify(layout->height0, args->base_miplevel);
    uint32_t pitch = fdl_pitch(layout, args->base_miplevel);
-   uint32_t offset =
-      fdl_surface_offset(layout, args->base_miplevel, args->base_array_layer);
+   uint32_t offset = ubwc
+      ? fdl_ubwc_offset(layout, args->base_miplevel, args->base_array_layer)
+      : fdl_surface_offset(layout, args->base_miplevel, args->base_array_layer);
    uint64_t base_addr = args->iova + offset;
 
    unsigned char format_swiz[4];
@@ -250,6 +252,8 @@ tu5_fill_tex_const(uint32_t dst[6],
 
    if (layout->tile_all)
       texconst3 |= A5XX_TEX_CONST_3_TILE_ALL;
+   if (ubwc)
+      texconst3 |= A5XX_TEX_CONST_3_FLAG | A5XX_TEX_CONST_3_TILE_ALL;
 
    dst[0] = texconst0;
    dst[1] = texconst1;
@@ -281,6 +285,7 @@ tu5_view_init(struct fdl6_view *iview,
    bool linear = !layout->tile_mode;
    struct tu5_native_format color_fmt = tu5_format_color(format, linear);
 
+   bool ubwc = fdl_ubwc_enabled(layout, args->base_miplevel);
    uint32_t width = u_minify(layout->width0, args->base_miplevel);
    uint32_t height = u_minify(layout->height0, args->base_miplevel);
    uint32_t pitch = fdl_pitch(layout, args->base_miplevel);
@@ -290,6 +295,12 @@ tu5_view_init(struct fdl6_view *iview,
 
    iview->offset = offset;
    iview->base_addr = base_addr;
+   iview->ubwc_enabled = ubwc;
+   iview->ubwc_addr = ubwc
+      ? args->iova + fdl_ubwc_offset(layout, args->base_miplevel, args->base_array_layer)
+      : 0;
+   iview->ubwc_layer_size = ubwc ? layout->ubwc_layer_size : 0;
+   iview->FLAG_BUFFER_PITCH = ubwc ? fdl_ubwc_pitch(layout, args->base_miplevel) : 0;
    iview->width = width;
    iview->height = height;
    iview->pitch = pitch;

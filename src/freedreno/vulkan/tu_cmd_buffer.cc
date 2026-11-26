@@ -2594,6 +2594,9 @@ tu_emit_bin_preamble(struct tu_device *dev, struct tu_cs *cs, bool bv)
 VkResult
 tu_init_bin_preamble(struct tu_device *device)
 {
+   if (device->physical_device->info->chip == 5)
+      return VK_SUCCESS;
+
    struct tu_cs preamble_cs;
    VkResult result = tu_cs_begin_sub_stream(&device->sub_cs, 256, &preamble_cs);
    if (result != VK_SUCCESS)
@@ -7670,7 +7673,7 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
                            cmd->state.tiling->tile0.width,
                            cmd->state.tiling->tile0.height, false);
          tu5_emit_msaa(&cmd->draw_cs, cmd->state.subpass->samples, false);
-         tu5_emit_render_cntl(cmd, cmd->state.subpass, &cmd->draw_cs, false);
+         tu5_emit_render_cntl(cmd, cmd->state.subpass, &cmd->draw_cs, false, true);
          tu5_cond_exec_end(&cmd->draw_cs);
 
          tu5_cond_exec_start(&cmd->draw_cs, global_iova(cmd, a5xx_sysmem_mode));
@@ -7678,12 +7681,12 @@ tu_emit_subpass_begin(struct tu_cmd_buffer *cmd)
          tu5_emit_mrt(cmd, cmd->state.subpass, &cmd->draw_cs, false);
          tu5_emit_bin_size(&cmd->draw_cs, 0, 0, true);
          tu5_emit_msaa(&cmd->draw_cs, cmd->state.subpass->samples, false);
-         tu5_emit_render_cntl(cmd, cmd->state.subpass, &cmd->draw_cs, false);
+         tu5_emit_render_cntl(cmd, cmd->state.subpass, &cmd->draw_cs, false, false);
          tu5_cond_exec_end(&cmd->draw_cs);
       } else {
          tu5_emit_zs(cmd, cmd->state.subpass, &cmd->draw_cs, false);
          tu5_emit_mrt(cmd, cmd->state.subpass, &cmd->draw_cs, false);
-         tu5_emit_render_cntl(cmd, cmd->state.subpass, &cmd->draw_cs, false);
+         tu5_emit_render_cntl(cmd, cmd->state.subpass, &cmd->draw_cs, false, false);
       }
    } else {
       tu6_emit_zs<CHIP>(cmd, cmd->state.subpass, &cmd->draw_cs);

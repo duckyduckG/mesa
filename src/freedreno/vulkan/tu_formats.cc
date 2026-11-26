@@ -906,7 +906,9 @@ tu_GetPhysicalDeviceImageFormatProperties2(
             vk_find_struct(base_props->pNext,
                            ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
          if (ahb_usage_props &&
-             physical_device->info->chip >= 6 &&
+             (physical_device->info->chip >= 6 ||
+              (physical_device->info->chip == 5 &&
+               physical_device->dev_id.gpu_id >= 508)) &&
              !TU_DEBUG(NOUBWC) &&
              base_info->tiling == VK_IMAGE_TILING_OPTIMAL &&
              (base_info->usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0 &&

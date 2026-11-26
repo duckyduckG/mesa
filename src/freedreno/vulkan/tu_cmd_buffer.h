@@ -1149,7 +1149,8 @@ void
 tu5_emit_render_cntl(struct tu_cmd_buffer *cmd,
                      const struct tu_subpass *subpass,
                      struct tu_cs *cs,
-                     bool binning);
+                     bool binning,
+                     bool gmem = true);
 
 void
 tu5_emit_window_scissor(struct tu_cs *cs,

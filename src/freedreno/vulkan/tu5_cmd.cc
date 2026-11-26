@@ -1535,9 +1535,17 @@ tu5_emit_mrt(struct tu_cmd_buffer *cmd,
       tu_cs_emit(cs, iview->view.SP_PS_MRT_REG);
 
       tu_cs_emit_pkt4(cs, REG_A5XX_RB_MRT_FLAG_BUFFER_ADDR(remapped), 4);
-      tu_cs_emit_qw(cs, 0);
-      tu_cs_emit(cs, 0);
-      tu_cs_emit(cs, 0);
+      if (!gmem && iview->view.ubwc_enabled) {
+         uint64_t flag_addr =
+            iview->view.ubwc_addr + (uint64_t) layer * iview->view.ubwc_layer_size;
+         tu_cs_emit_qw(cs, flag_addr);
+         tu_cs_emit(cs, A5XX_RB_MRT_FLAG_BUFFER_PITCH(iview->view.FLAG_BUFFER_PITCH));
+         tu_cs_emit(cs, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(iview->view.ubwc_layer_size));
+      } else {
+         tu_cs_emit_qw(cs, 0);
+         tu_cs_emit(cs, 0);
+         tu_cs_emit(cs, 0);
+      }
 
       written |= 1u << remapped;
    }
@@ -1574,12 +1582,28 @@ void
 tu5_emit_render_cntl(struct tu_cmd_buffer *cmd,
                      const struct tu_subpass *subpass,
                      struct tu_cs *cs,
-                     bool binning)
+                     bool binning,
+                     bool gmem)
 {
+   uint32_t flag_mrts = 0;
+   if (!binning && !gmem && subpass) {
+      for (uint32_t i = 0; i < subpass->color_count; ++i) {
+         uint32_t a = subpass->color_attachments[i].attachment;
+         unsigned remapped = cmd->vk.dynamic_graphics_state.cal.color_map[i];
+         if (a == VK_ATTACHMENT_UNUSED ||
+             remapped == MESA_VK_ATTACHMENT_UNUSED)
+            continue;
+         if (cmd->state.attachments[a]->view.ubwc_enabled)
+            flag_mrts |= 1u << remapped;
+      }
+   }
+
    tu_cs_emit_pkt4(cs, REG_A5XX_RB_RENDER_CNTL, 1);
    tu_cs_emit(cs, 0x00000008 |
                   COND(binning, A5XX_RB_RENDER_CNTL_BINNING_PASS |
-                                A5XX_RB_RENDER_CNTL_DISABLE_COLOR_PIPE));
+                                A5XX_RB_RENDER_CNTL_DISABLE_COLOR_PIPE) |
+                  A5XX_RB_RENDER_CNTL_FLAG_MRTS(flag_mrts) |
+                  A5XX_RB_RENDER_CNTL_FLAG_MRTS2(flag_mrts));
 
    tu_cs_emit_pkt4(cs, REG_A5XX_GRAS_SC_CNTL, 1);
    tu_cs_emit(cs, 0x00000008 |
