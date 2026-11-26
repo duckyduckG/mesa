@@ -901,6 +901,32 @@ tu_GetPhysicalDeviceImageFormatProperties2(
          if (result != VK_SUCCESS)
             goto fail;
 
+#if defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 26
+         VkAndroidHardwareBufferUsageANDROID *ahb_usage_props =
+            vk_find_struct(base_props->pNext,
+                           ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
+         if (ahb_usage_props &&
+             physical_device->info->chip >= 6 &&
+             !TU_DEBUG(NOUBWC) &&
+             base_info->tiling == VK_IMAGE_TILING_OPTIMAL &&
+             (base_info->usage & VK_IMAGE_USAGE_STORAGE_BIT) == 0 &&
+             !(ahb_usage_props->androidHardwareBufferUsage & 0xffULL)) {
+            switch (base_info->format) {
+            case VK_FORMAT_R8G8B8A8_UNORM:
+            case VK_FORMAT_R8G8B8A8_SRGB:
+            case VK_FORMAT_B8G8R8A8_UNORM:
+            case VK_FORMAT_B8G8R8A8_SRGB:
+            case VK_FORMAT_R5G6B5_UNORM_PACK16:
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+            case VK_FORMAT_R16G16B16A16_SFLOAT:
+               ahb_usage_props->androidHardwareBufferUsage |= 0x10000000ULL;
+               break;
+            default:
+               break;
+            }
+         }
+#endif
+
          VkImageFormatProperties *props = &base_props->imageFormatProperties;
          if (!(props->sampleCounts & VK_SAMPLE_COUNT_1_BIT)) {
             result = vk_errorf(physical_device, VK_ERROR_FORMAT_NOT_SUPPORTED,
