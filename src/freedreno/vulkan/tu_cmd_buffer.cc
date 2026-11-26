@@ -4519,6 +4519,8 @@ tu_create_cmd_buffer(struct vk_command_pool *pool,
    tu_cs_init(&cmd_buffer->tile_store_cs, device, TU_CS_MODE_GROW, 2048, "tile store cs");
    tu_cs_init(&cmd_buffer->draw_epilogue_cs, device, TU_CS_MODE_GROW, 4096, "draw epilogue cs");
    tu_cs_init(&cmd_buffer->sub_cs, device, TU_CS_MODE_SUB_STREAM, 2048, "draw sub cs");
+   if (device->physical_device->info->chip == 6)
+      cmd_buffer->sub_cs.writeable = true;
    tu_cs_init(&cmd_buffer->pre_chain.draw_cs, device, TU_CS_MODE_GROW, 4096, "prechain draw cs");
    tu_cs_init(&cmd_buffer->pre_chain.draw_epilogue_cs, device, TU_CS_MODE_GROW, 4096, "prechain draw epiligoue cs");
 
@@ -4649,6 +4651,10 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
       cmd_buffer->descriptors[i].push_set.base.type = VK_OBJECT_TYPE_DESCRIPTOR_SET;
       cmd_buffer->descriptors[i].max_sets_bound = 0;
       cmd_buffer->descriptors[i].max_dynamic_offset_size = 0;
+      cmd_buffer->descriptors[i].has_reserved_set = false;
+      cmd_buffer->descriptors[i].reserved_set_iova = 0;
+      memset(&cmd_buffer->descriptors[i].set_sizes, 0,
+             sizeof(cmd_buffer->descriptors[i].set_sizes));
    }
 
    util_dynarray_clear(&cmd_buffer->yuv_repack_ids);
@@ -4851,6 +4857,31 @@ tu_BeginCommandBuffer(VkCommandBuffer commandBuffer,
             cmd_buffer->state.subpass =
                &cmd_buffer->state.pass->subpasses[pBeginInfo->pInheritanceInfo->subpass];
             cmd_buffer->state.fdm_enabled = cmd_buffer->state.pass->has_fdm;
+
+            /* VK_QCOM_render_pass_transform */
+            cmd_buffer->state.rp_transform_active =
+               cmd_buffer->state.pass->transform;
+            cmd_buffer->state.rp_transform = 0;
+            if (cmd_buffer->state.pass->transform) {
+               const VkCommandBufferInheritanceRenderPassTransformInfoQCOM *rpt =
+                  vk_find_struct_const(pBeginInfo->pInheritanceInfo->pNext,
+                     COMMAND_BUFFER_INHERITANCE_RENDER_PASS_TRANSFORM_INFO_QCOM);
+               VkExtent2D native = { 0, 0 };
+               if (pBeginInfo->pInheritanceInfo->framebuffer != VK_NULL_HANDLE) {
+                  VK_FROM_HANDLE(tu_framebuffer, ifb,
+                                 pBeginInfo->pInheritanceInfo->framebuffer);
+                  native = (VkExtent2D) { ifb->width, ifb->height };
+               } else if (rpt) {
+                  /* No framebuffer: assume the logical render area covers it. */
+                  uint32_t w = rpt->renderArea.offset.x + rpt->renderArea.extent.width;
+                  uint32_t h = rpt->renderArea.offset.y + rpt->renderArea.extent.height;
+                  uint32_t t = tu_rpt_transform_index(rpt->transform);
+                  native = (t == 1 || t == 3) ? (VkExtent2D) { h, w } : (VkExtent2D) { w, h };
+               }
+               cmd_buffer->state.rp_native_size = native;
+               if (rpt)
+                  cmd_buffer->state.rp_transform = tu_rpt_transform_index(rpt->transform);
+            }
          }
          tu_fill_render_pass_state(&cmd_buffer->state.vk_rp,
                                    &cmd_buffer->state.vk_mv,
@@ -5095,10 +5126,10 @@ tu6_emit_descriptor_sets(struct tu_cmd_buffer *cmd,
       assert(reserved_set_idx >= 0); /* reserved set must be bound */
 
       tu_cs_emit_pkt4(cs, sp_bindless_base_reg + reserved_set_idx * 2, 2);
-      tu_cs_emit_qw(cs, descriptors_state->set_iova[reserved_set_idx]);
+      tu_cs_emit_qw(cs, descriptors_state->reserved_set_iova);
       if (CHIP == A6XX) {
          tu_cs_emit_pkt4(cs, hlsq_bindless_base_reg + reserved_set_idx * 2, 2);
-         tu_cs_emit_qw(cs, descriptors_state->set_iova[reserved_set_idx]);
+         tu_cs_emit_qw(cs, descriptors_state->reserved_set_iova);
       }
    }
 
@@ -5307,20 +5338,17 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
    }
 
    uint32_t overflow_bytes = 0;
+   uint32_t total_dyn = 0;
    int reserved_set_idx = cmd->device->physical_device->reserved_set_idx;
    if (CHIP == A6XX && reserved_set_idx >= 0 &&
        descriptors_state->max_sets_bound > (uint32_t)reserved_set_idx) {
-      uint32_t total_dyn = 0;
       for (unsigned s = 0; s < layout->num_sets; s++) {
          if (layout->set[s].layout)
             total_dyn += layout->set[s].layout->dynamic_offset_size;
       }
-      descriptors_state->max_dynamic_offset_size =
-         MAX2(descriptors_state->max_dynamic_offset_size, total_dyn);
       for (uint32_t hi = (uint32_t)reserved_set_idx;
            hi < descriptors_state->max_sets_bound; hi++) {
-         if (descriptors_state->sets[hi] &&
-             descriptors_state->sets[hi]->size > descriptors_state->set_sizes[hi]) {
+         if (!descriptors_state->set_sizes[hi] && descriptors_state->sets[hi]) {
             descriptors_state->set_sizes[hi] = descriptors_state->sets[hi]->size;
          }
          overflow_bytes += descriptors_state->set_sizes[hi];
@@ -5329,11 +5357,11 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
 
    if (dynamic_offset_offset || overflow_bytes) {
       struct tu_cs_memory dynamic_desc_set;
-      uint32_t total_bytes =
-         descriptors_state->max_dynamic_offset_size + overflow_bytes;
+      uint32_t dyn_bytes = overflow_bytes ? total_dyn : descriptors_state->max_dynamic_offset_size;
+      uint32_t total_bytes = dyn_bytes + overflow_bytes;
       VkResult result =
          tu_cs_alloc(&cmd->sub_cs,
-                     total_bytes / (4 * FDL6_TEX_CONST_DWORDS),
+                     DIV_ROUND_UP(total_bytes, 4 * FDL6_TEX_CONST_DWORDS),
                      FDL6_TEX_CONST_DWORDS, &dynamic_desc_set);
       if (result != VK_SUCCESS) {
          vk_command_buffer_set_error(&cmd->vk, result);
@@ -5341,12 +5369,17 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
       }
 
       uint8_t *dst = reinterpret_cast<uint8_t *>(dynamic_desc_set.map);
-      if (descriptors_state->max_dynamic_offset_size) {
-         memcpy(dst, descriptors_state->dynamic_descriptors,
-                descriptors_state->max_dynamic_offset_size);
-         dst += descriptors_state->max_dynamic_offset_size;
+      if (dyn_bytes) {
+         memcpy(dst, descriptors_state->dynamic_descriptors, dyn_bytes);
+         dst += dyn_bytes;
       }
       if (overflow_bytes) {
+         struct tu_cs *copy_cs =
+            (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS && cmd->state.pass)
+               ? &cmd->draw_cs
+               : &cmd->cs;
+         bool emitted_gpu_copy = false;
+         uint32_t dst_off = dyn_bytes;
          for (uint32_t hi = (uint32_t)reserved_set_idx;
               hi < descriptors_state->max_sets_bound; hi++) {
             uint32_t sz = descriptors_state->set_sizes[hi];
@@ -5358,14 +5391,41 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
                memcpy(dst, oset->mapped_ptr, copy_sz);
                if (sz > copy_sz)
                   memset(dst + copy_sz, 0, sz - copy_sz);
+               if (oset->va) {
+                  uint32_t qwords = copy_sz / 8;
+                  for (uint32_t q = 0; q < qwords; q++) {
+                     tu_cs_reserve_space(copy_cs, 6);
+                     tu_cs_emit_pkt7(copy_cs, CP_MEM_TO_MEM, 5);
+                     tu_cs_emit(copy_cs, CP_MEM_TO_MEM_0_DOUBLE);
+                     tu_cs_emit_qw(copy_cs, dynamic_desc_set.iova + dst_off + q * 8);
+                     tu_cs_emit_qw(copy_cs, oset->va + q * 8);
+                  }
+                  if (copy_sz & 4) {
+                     uint32_t tail = qwords * 8;
+                     tu_cs_reserve_space(copy_cs, 6);
+                     tu_cs_emit_pkt7(copy_cs, CP_MEM_TO_MEM, 5);
+                     tu_cs_emit(copy_cs, 0);
+                     tu_cs_emit_qw(copy_cs, dynamic_desc_set.iova + dst_off + tail);
+                     tu_cs_emit_qw(copy_cs, oset->va + tail);
+                  }
+                  emitted_gpu_copy = true;
+               }
             } else {
                memset(dst, 0, sz);
             }
             dst += sz;
+            dst_off += sz;
+         }
+         if (emitted_gpu_copy) {
+            tu_cs_reserve_space(copy_cs, 6);
+            tu_cs_emit_pkt7(copy_cs, CP_WAIT_MEM_WRITES, 0);
+            tu_cs_emit_pkt7(copy_cs, CP_EVENT_WRITE, 1);
+            tu_cs_emit(copy_cs, CP_EVENT_WRITE_0_EVENT(CACHE_INVALIDATE));
+            tu_cs_emit_wfi(copy_cs);
          }
       }
       assert(reserved_set_idx >= 0); /* reserved set must be bound */
-      descriptors_state->set_iova[reserved_set_idx] = dynamic_desc_set.iova | BINDLESS_DESCRIPTOR_64B;
+      descriptors_state->reserved_set_iova = dynamic_desc_set.iova | BINDLESS_DESCRIPTOR_64B;
       descriptors_state->has_reserved_set = true;
       if (cmd->device->physical_device->compiler_options.enable_ssbo_emulation &&
           bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
@@ -6041,6 +6101,16 @@ tu_CmdBindPipeline(VkCommandBuffer commandBuffer,
          pipeline->shaders[MESA_SHADER_COMPUTE];
       tu_cs_emit_state_ib(&cmd->cs,
                           pipeline->shaders[MESA_SHADER_COMPUTE]->state);
+      if (cmd->vk.pool &&
+          (cmd->vk.pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT) &&
+          pipeline->shaders[MESA_SHADER_COMPUTE]->secure_pvtmem_bo &&
+          cmd->device->physical_device->info->chip >= 6) {
+         tu_cs_reserve_space(&cmd->cs, 3);
+         tu_cs_emit_regs(
+            &cmd->cs,
+            A6XX_SP_CS_PVT_MEM_BASE(
+               .qword = pipeline->shaders[MESA_SHADER_COMPUTE]->secure_pvtmem_bo->iova));
+      }
       cmd->state.compute_load_state = pipeline->load_state;
       if (cmd->device->physical_device->info->chip == 5)
          cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
@@ -7671,8 +7741,23 @@ tu_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    cmd->state.pass = pass;
    cmd->state.subpass = pass->subpasses;
    cmd->state.framebuffer = fb;
-   tu_set_render_area(cmd, &pRenderPassBegin->renderArea,
-                      pRenderPassBegin->pNext);
+   VkRect2D begin_render_area = pRenderPassBegin->renderArea;
+   cmd->state.rp_transform_active = pass->transform;
+   cmd->state.rp_transform = 0;
+   cmd->state.rp_native_size = (VkExtent2D) { fb->width, fb->height };
+   if (pass->transform) {
+      const VkRenderPassTransformBeginInfoQCOM *rpt =
+         vk_find_struct_const(pRenderPassBegin->pNext,
+                              RENDER_PASS_TRANSFORM_BEGIN_INFO_QCOM);
+      if (rpt)
+         cmd->state.rp_transform = tu_rpt_transform_index(rpt->transform);
+      begin_render_area = tu_rpt_rect(cmd->state.rp_transform,
+                                      cmd->state.rp_native_size,
+                                      begin_render_area);
+      cmd->state.dirty |= TU_CMD_DIRTY_FDM | TU_CMD_DIRTY_VS_PARAMS |
+                          TU_CMD_DIRTY_FS;
+   }
+   tu_set_render_area(cmd, &begin_render_area, pRenderPassBegin->pNext);
    cmd->state.fdm_per_layer = pass->has_layered_fdm;
 
    if (pass->attachment_count > 0) {
@@ -7830,6 +7915,8 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
    cmd->state.pass = &cmd->dynamic_pass;
    cmd->state.subpass = &cmd->dynamic_subpasses[0];
    cmd->state.framebuffer = &cmd->dynamic_framebuffer;
+   cmd->state.rp_transform_active = false;
+   cmd->state.rp_transform = 0;
    tu_set_render_area(cmd, &pRenderingInfo->renderArea,
                       pRenderingInfo->pNext);
    cmd->state.fdm_per_layer =
@@ -9007,8 +9094,10 @@ tu_emit_fdm_params(struct tu_cmd_buffer *cmd,
    tu_cs_emit(cs, fs->fs.sample_shading ?
               cmd->vk.dynamic_graphics_state.ms.rasterization_samples : 1);
    tu_cs_emit(cs, cmd->vk.dynamic_graphics_state.ms.alpha_to_coverage_enable);
-   tu_cs_emit(cs, 0);
-   tu_cs_emit(cs, 0);
+   /* VK_QCOM_render_pass_transform */
+   tu_cs_emit(cs, cmd->state.rp_transform_active ? cmd->state.rp_transform : 0);
+   tu_cs_emit(cs, cmd->state.rp_native_size.width |
+                  (cmd->state.rp_native_size.height << 16));
 
    STATIC_ASSERT(IR3_DP_FS(frag_size) == IR3_DP_FS_DYNAMIC + 4);
    STATIC_ASSERT(IR3_DP_FS(frag_offset) == IR3_DP_FS_DYNAMIC + 6);
@@ -9620,7 +9709,13 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
     */
    const bool sw_multiview = cmd->state.sw_multiview;
    const uint32_t view_index = sw_multiview ? cmd->state.sw_view_index : 0;
-   const unsigned num_vec4 = sw_multiview ? 2 : 1;
+   /* VK_QCOM_render_pass_transform values also live in the second vec4. */
+   const struct ir3_const_state *vs_const_state =
+      &cmd->state.program.link[MESA_SHADER_VERTEX].const_state;
+   const bool rpt = cmd->state.rp_transform_active &&
+      vs_const_state->num_driver_params > IR3_DP_VS(rp_transform);
+   const uint32_t rp_transform = rpt ? cmd->state.rp_transform : 0;
+   const unsigned num_vec4 = (sw_multiview || rpt) ? 2 : 1;
 
    /* Beside re-emitting params when they are changed, we should re-emit
     * them after constants are invalidated via SP_UPDATE_CNTL or after we
@@ -9634,6 +9729,7 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
        first_instance == cmd->state.last_vs_params.first_instance &&
        sw_multiview == cmd->state.last_vs_params.sw_multiview &&
        view_index == cmd->state.last_vs_params.view_index &&
+       rp_transform == cmd->state.last_vs_params.rp_transform &&
        skip_vfd == cmd->state.last_vs_params.skip_vfd) {
       return;
    }
@@ -9650,11 +9746,12 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
       consts.map[1] = vertex_offset;
       consts.map[2] = first_instance;
       consts.map[3] = 0;
-      if (sw_multiview) {
+      if (num_vec4 == 2) {
          consts.map[4] = 0;
          consts.map[5] = view_index;
-         consts.map[6] = 0;
-         consts.map[7] = 0;
+         consts.map[6] = rp_transform;
+         consts.map[7] = cmd->state.rp_native_size.width |
+                         (cmd->state.rp_native_size.height << 16);
       }
 
       consts_iova = consts.iova;
@@ -9709,6 +9806,7 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
    cmd->state.last_vs_params.first_instance = first_instance;
    cmd->state.last_vs_params.draw_id = draw_id;
    cmd->state.last_vs_params.view_index = view_index;
+   cmd->state.last_vs_params.rp_transform = rp_transform;
    cmd->state.last_vs_params.sw_multiview = sw_multiview;
    cmd->state.last_vs_params.skip_vfd = skip_vfd;
    cmd->state.last_vs_params.empty = false;

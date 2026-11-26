@@ -26,6 +26,8 @@ struct tu_queue
 
    enum tu_queue_type type;
    uint32_t msm_queue_id;
+   uint32_t secure_msm_queue_id;
+   bool last_submit_protected;
    uint32_t priority;
 
    uint32_t sparse_queue_id;

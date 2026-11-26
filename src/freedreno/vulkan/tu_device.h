@@ -167,9 +167,12 @@ struct tu_physical_device
       uint32_t padding : 27;
    } compiler_options;
 
+   bool has_protected_memory;
+
    struct {
       uint32_t non_lazy_type_count;
       uint32_t type_count;
+      int protected_type_idx;
       VkMemoryPropertyFlags types[VK_MAX_MEMORY_TYPES];
    } memory;
 
@@ -349,6 +352,7 @@ struct tu_device
    } scratch_bos[48 - MIN_SCRATCH_BO_SIZE_LOG2];
 
    struct tu_pvtmem_bo fiber_pvtmem_bo, wave_pvtmem_bo;
+   struct tu_pvtmem_bo secure_fiber_pvtmem_bo, secure_wave_pvtmem_bo;
 
    struct tu_bo *global_bo;
    struct tu6_global *global_bo_map;

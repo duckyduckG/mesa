@@ -524,6 +524,28 @@ tu5_lower_image_deref(nir_builder *b,
 }
 
 static void
+tu_remap_overflow_desc_set(struct tu_device *dev,
+                           const struct tu_pipeline_layout *layout,
+                           unsigned *set,
+                           uint32_t *byte_offset)
+{
+   if (dev->physical_device->info->chip == 6 &&
+       dev->physical_device->reserved_set_idx >= 0 &&
+       *set >= (unsigned)dev->physical_device->reserved_set_idx) {
+      unsigned max_hw_sets = (unsigned)dev->physical_device->reserved_set_idx;
+      for (unsigned s = 0; s < layout->num_sets; s++) {
+         if (layout->set[s].layout)
+            *byte_offset += layout->set[s].layout->dynamic_offset_size;
+      }
+      for (unsigned hi = max_hw_sets; hi < *set; hi++) {
+         if (layout->set[hi].layout)
+            *byte_offset += layout->set[hi].layout->size;
+      }
+      *set = max_hw_sets;
+   }
+}
+
+static void
 lower_vulkan_resource_index(struct tu_device *dev, nir_builder *b,
                             nir_intrinsic_instr *instr,
                             struct tu_shader *shader,
@@ -585,20 +607,7 @@ lower_vulkan_resource_index(struct tu_device *dev, nir_builder *b,
       set = dev->physical_device->reserved_set_idx;
    } else {
       uint32_t byte_offset = binding_layout->offset;
-      if (dev->physical_device->info->chip == 6 &&
-          dev->physical_device->reserved_set_idx >= 0 &&
-          set >= (uint32_t)dev->physical_device->reserved_set_idx) {
-         uint32_t max_hw_sets = (uint32_t)dev->physical_device->reserved_set_idx;
-         for (uint32_t s = 0; s < layout->num_sets; s++) {
-            if (layout->set[s].layout)
-               byte_offset += layout->set[s].layout->dynamic_offset_size;
-         }
-         for (uint32_t hi = max_hw_sets; hi < set; hi++) {
-            if (layout->set[hi].layout)
-               byte_offset += layout->set[hi].layout->size;
-         }
-         set = max_hw_sets;
-      }
+      tu_remap_overflow_desc_set(dev, layout, &set, &byte_offset);
       base = nir_imm_int(b, byte_offset / (4 * FDL6_TEX_CONST_DWORDS));
    }
 
@@ -806,8 +815,10 @@ build_bindless(struct tu_device *dev, nir_builder *b,
    if (bind_layout->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
       offset = combined_descriptor_offset;
    }
+   uint32_t byte_offset = bind_layout->offset;
+   tu_remap_overflow_desc_set(dev, layout, &set, &byte_offset);
    desc_offset =
-      nir_imm_int(b, (bind_layout->offset / (4 * FDL6_TEX_CONST_DWORDS)) +
+      nir_imm_int(b, (byte_offset / (4 * FDL6_TEX_CONST_DWORDS)) +
                   offset);
    descriptor_stride = bind_layout->size / (4 * FDL6_TEX_CONST_DWORDS);
 
@@ -3683,7 +3694,36 @@ tu_setup_pvtmem(struct tu_device *dev,
    shader->pvtmem_bo = tu_bo_get_ref(pvtmem_bo->bo);
    config->iova = shader->pvtmem_bo->iova;
 
+   uint32_t sec_per_fiber = pvtmem_bo->per_fiber_size;
+   uint32_t sec_per_sp = pvtmem_bo->per_sp_size;
+
    mtx_unlock(&pvtmem_bo->mtx);
+
+   if (dev->vk.enabled_features.protectedMemory) {
+      struct tu_pvtmem_bo *sec_bo =
+         per_wave ? &dev->secure_wave_pvtmem_bo : &dev->secure_fiber_pvtmem_bo;
+      mtx_lock(&sec_bo->mtx);
+      if (sec_bo->per_fiber_size < sec_per_fiber) {
+         if (sec_bo->bo)
+            tu_bo_finish(dev, sec_bo->bo);
+         sec_bo->per_fiber_size = sec_per_fiber;
+         sec_bo->per_sp_size = sec_per_sp;
+         uint32_t total_size =
+            dev->physical_device->info->num_sp_cores * sec_bo->per_sp_size;
+         VkResult sec_res = tu_bo_init_new(
+            dev, NULL, &sec_bo->bo, total_size,
+            static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_INTERNAL_RESOURCE |
+                                                TU_BO_ALLOC_PROTECTED),
+            "secure_pvtmem");
+         if (sec_res != VK_SUCCESS) {
+            sec_bo->per_fiber_size = 0;
+            sec_bo->per_sp_size = 0;
+         }
+      }
+      if (sec_bo->bo)
+         shader->secure_pvtmem_bo = tu_bo_get_ref(sec_bo->bo);
+      mtx_unlock(&sec_bo->mtx);
+   }
 
    return VK_SUCCESS;
 }
@@ -4014,6 +4054,10 @@ tu_lower_nir(struct tu_device *dev,
       dev->physical_device->info->props.has_hw_multiview;
 
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      /* Must run before gl_PointCoord is turned into a varying below. */
+      if (key->rp_transform)
+         NIR_PASS(_, nir, tu_nir_lower_rp_transform_fs);
+
       const nir_input_attachment_options att_options = {
          .use_ia_coord_intrin = true,
       };
@@ -4086,6 +4130,10 @@ tu_lower_nir(struct tu_device *dev,
          tu_nir_lower_multiview_sw_vs(nir);
       }
    }
+
+   if (nir->info.stage == MESA_SHADER_VERTEX && key->rp_transform &&
+       is_last_stage)
+      NIR_PASS(_, nir, tu_nir_lower_rp_transform_position);
 
    if (nir->info.stage == MESA_SHADER_FRAGMENT && key->multiview_mask &&
        !has_hw_multiview) {
@@ -4803,6 +4851,9 @@ tu_shader_destroy(struct tu_device *dev,
 
    if (shader->pvtmem_bo)
       tu_bo_finish(dev, shader->pvtmem_bo);
+
+   if (shader->secure_pvtmem_bo)
+      tu_bo_finish(dev, shader->secure_pvtmem_bo);
 
    if (shader->variant)
       ralloc_free(const_cast<struct ir3_shader_variant *>(shader->variant));

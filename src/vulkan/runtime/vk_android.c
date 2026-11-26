@@ -813,6 +813,80 @@ vk_ahb_format_to_image_format(uint32_t ahb_format)
 #endif
    case AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM:
       return VK_FORMAT_B8G8R8A8_UNORM;
+   case 6:
+      return VK_FORMAT_R5G5B5A1_UNORM_PACK16;
+   case 7:
+      return VK_FORMAT_R4G4B4A4_UNORM_PACK16;
+   case 0x10D:
+      return VK_FORMAT_R8_UNORM;
+   case 0x10E:
+      return VK_FORMAT_R8G8_UNORM;
+   case 0x111:
+      return VK_FORMAT_B8G8R8_UNORM;
+   case 0x112:
+      return VK_FORMAT_B8G8R8A8_UNORM;
+   case 0x118:
+      return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   case 0x11A:
+      return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+   case 0x11B:
+      return VK_FORMAT_B5G6R5_UNORM_PACK16;
+   case 0x93B0:
+      return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+   case 0x93B1:
+      return VK_FORMAT_ASTC_5x4_UNORM_BLOCK;
+   case 0x93B2:
+      return VK_FORMAT_ASTC_5x5_UNORM_BLOCK;
+   case 0x93B3:
+      return VK_FORMAT_ASTC_6x5_UNORM_BLOCK;
+   case 0x93B4:
+      return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+   case 0x93B5:
+      return VK_FORMAT_ASTC_8x5_UNORM_BLOCK;
+   case 0x93B6:
+      return VK_FORMAT_ASTC_8x6_UNORM_BLOCK;
+   case 0x93B7:
+      return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+   case 0x93B8:
+      return VK_FORMAT_ASTC_10x5_UNORM_BLOCK;
+   case 0x93B9:
+      return VK_FORMAT_ASTC_10x6_UNORM_BLOCK;
+   case 0x93BA:
+      return VK_FORMAT_ASTC_10x8_UNORM_BLOCK;
+   case 0x93BB:
+      return VK_FORMAT_ASTC_10x10_UNORM_BLOCK;
+   case 0x93BC:
+      return VK_FORMAT_ASTC_12x10_UNORM_BLOCK;
+   case 0x93BD:
+      return VK_FORMAT_ASTC_12x12_UNORM_BLOCK;
+   case 0x93D0:
+      return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+   case 0x93D1:
+      return VK_FORMAT_ASTC_5x4_SRGB_BLOCK;
+   case 0x93D2:
+      return VK_FORMAT_ASTC_5x5_SRGB_BLOCK;
+   case 0x93D3:
+      return VK_FORMAT_ASTC_6x5_SRGB_BLOCK;
+   case 0x93D4:
+      return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
+   case 0x93D5:
+      return VK_FORMAT_ASTC_8x5_SRGB_BLOCK;
+   case 0x93D6:
+      return VK_FORMAT_ASTC_8x6_SRGB_BLOCK;
+   case 0x93D7:
+      return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
+   case 0x93D8:
+      return VK_FORMAT_ASTC_10x5_SRGB_BLOCK;
+   case 0x93D9:
+      return VK_FORMAT_ASTC_10x6_SRGB_BLOCK;
+   case 0x93DA:
+      return VK_FORMAT_ASTC_10x8_SRGB_BLOCK;
+   case 0x93DB:
+      return VK_FORMAT_ASTC_10x10_SRGB_BLOCK;
+   case 0x93DC:
+      return VK_FORMAT_ASTC_12x10_SRGB_BLOCK;
+   case 0x93DD:
+      return VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
    default:
       return VK_FORMAT_UNDEFINED;
    }
@@ -1171,8 +1245,8 @@ get_ahb_buffer_format_properties2(
    }
 
    switch (info.drm_fourcc) {
+   case DRM_FORMAT_YUV420:
    case DRM_FORMAT_YVU420:
-      /* Assuming that U and V planes are swapped earlier */
       external_format = VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
       break;
    case DRM_FORMAT_NV12:
@@ -1182,6 +1256,15 @@ get_ahb_buffer_format_properties2(
       external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
       p->samplerYcbcrConversionComponents.r = VK_COMPONENT_SWIZZLE_B;
       p->samplerYcbcrConversionComponents.b = VK_COMPONENT_SWIZZLE_R;
+      break;
+   case DRM_FORMAT_NV16:
+      external_format = VK_FORMAT_G8_B8R8_2PLANE_422_UNORM;
+      break;
+   case DRM_FORMAT_YUYV:
+      external_format = VK_FORMAT_G8B8G8R8_422_UNORM;
+      break;
+   case DRM_FORMAT_UYVY:
+      external_format = VK_FORMAT_B8G8R8G8_422_UNORM;
       break;
    case DRM_FORMAT_NV15:
    case DRM_FORMAT_P010:
@@ -1195,6 +1278,24 @@ get_ahb_buffer_format_properties2(
       break;
    case DRM_FORMAT_RG88:
       external_format = VK_FORMAT_R8G8_UNORM;
+      break;
+   case DRM_FORMAT_RGB565:
+      external_format = VK_FORMAT_R5G6B5_UNORM_PACK16;
+      break;
+   case DRM_FORMAT_BGR565:
+      external_format = VK_FORMAT_B5G6R5_UNORM_PACK16;
+      break;
+   case DRM_FORMAT_ABGR1555:
+      external_format = VK_FORMAT_R5G5B5A1_UNORM_PACK16;
+      break;
+   case DRM_FORMAT_ABGR4444:
+      external_format = VK_FORMAT_R4G4B4A4_UNORM_PACK16;
+      break;
+   case DRM_FORMAT_BGR888:
+      external_format = VK_FORMAT_R8G8B8_UNORM;
+      break;
+   case DRM_FORMAT_RGB888:
+      external_format = VK_FORMAT_B8G8R8_UNORM;
       break;
    case DRM_FORMAT_XBGR8888:
       /* This can be resolved from IMPLEMENTATION_DEFINED AHB format */
@@ -1346,7 +1447,28 @@ vk_common_GetAndroidHardwareBufferPropertiesANDROID(
    if (result != VK_SUCCESS)
       return result;
 
-   pProperties->memoryTypeBits = fd_props.memoryTypeBits;
+   AHardwareBuffer_Desc ahb_desc;
+   AHardwareBuffer_describe(buffer, &ahb_desc);
+   bool is_protected =
+      (ahb_desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT) != 0;
+
+   VkPhysicalDeviceMemoryProperties2 mem_props = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+   };
+   device->physical->dispatch_table.GetPhysicalDeviceMemoryProperties2(
+      (VkPhysicalDevice)device->physical, &mem_props);
+
+   uint32_t protected_mask = 0;
+   for (uint32_t i = 0; i < mem_props.memoryProperties.memoryTypeCount; i++) {
+      if (mem_props.memoryProperties.memoryTypes[i].propertyFlags &
+          VK_MEMORY_PROPERTY_PROTECTED_BIT) {
+         protected_mask |= (1u << i);
+      }
+   }
+
+   pProperties->memoryTypeBits = is_protected
+      ? (fd_props.memoryTypeBits & protected_mask)
+      : (fd_props.memoryTypeBits & ~protected_mask);
 
    return VK_SUCCESS;
 }

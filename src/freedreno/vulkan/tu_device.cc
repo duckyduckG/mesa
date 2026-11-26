@@ -383,6 +383,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_physical_device_drm = !is_kgsl(device->instance),
       .EXT_pipeline_creation_cache_control = true,
       .EXT_pipeline_creation_feedback = true,
+      .EXT_pipeline_protected_access = device->has_protected_memory,
       .EXT_pipeline_robustness = true,
 #ifdef TU_USE_WSI_PLATFORM
       .EXT_present_timing = device->info->props.has_persistent_counter,
@@ -442,6 +443,8 @@ get_device_extensions(const struct tu_physical_device *device,
          device->info->props.has_per_view_viewport,
       .QCOM_render_pass_shader_resolve = !is_a5xx,
       .QCOM_render_pass_store_ops = true,
+      .QCOM_render_pass_transform = device->info->chip == 6 &&
+         !device->info->props.load_shader_consts_via_preamble,
       .QCOM_tile_properties = !is_a5xx,
       .QCOM_rotated_copy_commands = true,
       .VALVE_buffer_device_address_allocation_alignment =
@@ -534,7 +537,7 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->multiviewTessellationShader         = false;
    features->variablePointersStorageBuffer       = true;
    features->variablePointers                    = true;
-   features->protectedMemory                     = false;
+   features->protectedMemory                     = pdevice->has_protected_memory;
    features->samplerYcbcrConversion              = true;
    features->shaderDrawParameters                = true;
 
@@ -610,6 +613,7 @@ tu_get_features(struct tu_physical_device *pdevice,
 
    /* Vulkan 1.4 */
    features->pushDescriptor = true;
+   features->pipelineProtectedAccess = pdevice->has_protected_memory;
 
    /* VK_KHR_acceleration_structure */
    features->accelerationStructure = !is_a5xx;
@@ -1900,6 +1904,15 @@ tu_physical_device_init(struct tu_physical_device *device,
       device->memory.type_count++;
    }
 
+   device->memory.protected_type_idx = -1;
+   if (device->has_protected_memory) {
+      device->memory.protected_type_idx = device->memory.type_count;
+      device->memory.types[device->memory.type_count] =
+         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+         VK_MEMORY_PROPERTY_PROTECTED_BIT;
+      device->memory.type_count++;
+   }
+
    /* Provide fallback UBWC config values if the kernel doesn't support
     * providing them. This should match what the kernel programs.
     */
@@ -2171,6 +2184,10 @@ tu_GetPhysicalDeviceQueueFamilyProperties2(
 
       vk_outarray_append_typed(VkQueueFamilyProperties2, &out, p) {
          p->queueFamilyProperties = *family->properties;
+
+         if (pdevice->has_protected_memory &&
+             (family->properties->queueFlags & VK_QUEUE_GRAPHICS_BIT))
+            p->queueFamilyProperties.queueFlags |= VK_QUEUE_PROTECTED_BIT;
 
          if (pdevice->emulate_second_queue == static_cast<int>(i))
             p->queueFamilyProperties.queueCount = 2;
@@ -2884,6 +2901,8 @@ tu_device_destroy_mutexes(struct tu_device *device)
    mtx_destroy(&device->trace_mutex);
    mtx_destroy(&device->fiber_pvtmem_bo.mtx);
    mtx_destroy(&device->wave_pvtmem_bo.mtx);
+   mtx_destroy(&device->secure_fiber_pvtmem_bo.mtx);
+   mtx_destroy(&device->secure_wave_pvtmem_bo.mtx);
    mtx_destroy(&device->vis_stream_mtx);
    mtx_destroy(&device->vis_stream_suballocator_mtx);
    mtx_destroy(&device->mutex);
@@ -3010,6 +3029,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
    mtx_init(&device->trace_mutex, mtx_plain);
    mtx_init(&device->fiber_pvtmem_bo.mtx, mtx_plain);
    mtx_init(&device->wave_pvtmem_bo.mtx, mtx_plain);
+   mtx_init(&device->secure_fiber_pvtmem_bo.mtx, mtx_plain);
+   mtx_init(&device->secure_wave_pvtmem_bo.mtx, mtx_plain);
    mtx_init(&device->vis_stream_mtx, mtx_plain);
    mtx_init(&device->vis_stream_suballocator_mtx, mtx_plain);
    mtx_init(&device->mutex, mtx_plain);
@@ -3485,6 +3506,12 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (device->wave_pvtmem_bo.bo)
       tu_bo_finish(device, device->wave_pvtmem_bo.bo);
 
+   if (device->secure_fiber_pvtmem_bo.bo)
+      tu_bo_finish(device, device->secure_fiber_pvtmem_bo.bo);
+
+   if (device->secure_wave_pvtmem_bo.bo)
+      tu_bo_finish(device, device->secure_wave_pvtmem_bo.bo);
+
    tu_destroy_clear_blit_shaders(device);
 
    tu_destroy_empty_shaders(device);
@@ -3850,6 +3877,10 @@ tu_AllocateMemory(VkDevice _device,
    mem->refcnt = 1;
 
    BITMASK_ENUM(tu_bo_alloc_flags) alloc_flags = TU_BO_ALLOC_NO_FLAGS;
+   VkMemoryPropertyFlags alloc_mem_property =
+      device->physical_device->memory.types[pAllocateInfo->memoryTypeIndex];
+   if (alloc_mem_property & VK_MEMORY_PROPERTY_PROTECTED_BIT)
+      alloc_flags |= TU_BO_ALLOC_PROTECTED;
 
    const VkMemoryAllocateFlagsInfo *flags_info = vk_find_struct_const(
       pAllocateInfo->pNext, MEMORY_ALLOCATE_FLAGS_INFO);
@@ -3887,6 +3918,10 @@ tu_AllocateMemory(VkDevice _device,
       }
    } else if (mem->vk.ahardware_buffer) {
 #if DETECT_OS_ANDROID
+      AHardwareBuffer_Desc ahb_desc;
+      AHardwareBuffer_describe(mem->vk.ahardware_buffer, &ahb_desc);
+      if (ahb_desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT)
+         alloc_flags |= TU_BO_ALLOC_PROTECTED;
       const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
       assert(handle->numFds > 0);
       size_t size = lseek(handle->data[0], 0, SEEK_END);
@@ -4756,6 +4791,10 @@ tu_GetMemoryFdPropertiesKHR(VkDevice _device,
    assert(handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
    pMemoryFdProperties->memoryTypeBits =
       (1 << device->physical_device->memory.non_lazy_type_count) - 1;
+   if (device->physical_device->memory.protected_type_idx >= 0) {
+      pMemoryFdProperties->memoryTypeBits |=
+         (1u << device->physical_device->memory.protected_type_idx);
+   }
    return VK_SUCCESS;
 }
 

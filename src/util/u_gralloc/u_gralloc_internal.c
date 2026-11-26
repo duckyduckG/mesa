@@ -97,6 +97,33 @@ struct droid_yuv_format {
 #ifndef HAL_PIXEL_FORMAT_R16G16_UINT
 #define HAL_PIXEL_FORMAT_R16G16_UINT 0x3A
 #endif
+#ifndef HAL_PIXEL_FORMAT_RGBA_5551
+#define HAL_PIXEL_FORMAT_RGBA_5551 6
+#endif
+#ifndef HAL_PIXEL_FORMAT_RGBA_4444
+#define HAL_PIXEL_FORMAT_RGBA_4444 7
+#endif
+#ifndef HAL_PIXEL_FORMAT_YCbCr_422_SP
+#define HAL_PIXEL_FORMAT_YCbCr_422_SP 0x10
+#endif
+#ifndef HAL_PIXEL_FORMAT_YCbCr_422_I
+#define HAL_PIXEL_FORMAT_YCbCr_422_I 0x14
+#endif
+#ifndef HAL_PIXEL_FORMAT_BGR_888
+#define HAL_PIXEL_FORMAT_BGR_888 0x111
+#endif
+#ifndef HAL_PIXEL_FORMAT_BGR_565
+#define HAL_PIXEL_FORMAT_BGR_565 0x11B
+#endif
+#ifndef HAL_PIXEL_FORMAT_CbYCrY_422_I
+#define HAL_PIXEL_FORMAT_CbYCrY_422_I 0x120
+#endif
+#ifndef HAL_PIXEL_FORMAT_YCbCr_420_P
+#define HAL_PIXEL_FORMAT_YCbCr_420_P 0x10B
+#endif
+#ifndef HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT
+#define HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT 0x115
+#endif
 
 /* The following table is used to look up a DRI image FourCC based
  * on native format and information contained in android_ycbcr struct. */
@@ -127,6 +154,14 @@ static const struct droid_yuv_format droid_yuv_formats[] = {
    {HAL_PIXEL_FORMAT_YCbCr_420_P010_VENUS, YCbCr, 4, DRM_FORMAT_P010},
    /* QCOM TP10 UBWC: 10-bit packed 3 pixels in 4 bytes (chroma_step=3). */
    {HAL_PIXEL_FORMAT_YCbCr_420_TP10_UBWC, YCbCr, 3, DRM_FORMAT_NV15},
+   {HAL_PIXEL_FORMAT_YCbCr_422_SP, YCbCr, 2, DRM_FORMAT_NV16},
+   {HAL_PIXEL_FORMAT_YCbCr_422_I, YCbCr, 2, DRM_FORMAT_YUYV},
+   {HAL_PIXEL_FORMAT_YCbCr_422_I, YCbCr, 1, DRM_FORMAT_YUYV},
+   {HAL_PIXEL_FORMAT_CbYCrY_422_I, YCbCr, 2, DRM_FORMAT_UYVY},
+   {HAL_PIXEL_FORMAT_CbYCrY_422_I, YCbCr, 1, DRM_FORMAT_UYVY},
+   {HAL_PIXEL_FORMAT_YCbCr_420_P, YCbCr, 1, DRM_FORMAT_YUV420},
+   {HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT, YCbCr, 2, DRM_FORMAT_YUYV},
+   {HAL_PIXEL_FORMAT_YCbCr_422_I_8BIT, YCbCr, 1, DRM_FORMAT_YUYV},
    /* HACK: See droid_create_image_from_prime_fds() and
     * https://issuetracker.google.com/32077885. */
    {HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, YCbCr, 2, DRM_FORMAT_NV12},
@@ -187,7 +222,14 @@ get_hal_format_bpp(int native)
    case HAL_PIXEL_FORMAT_DEPTH_32F:
       bpp = 4;
       break;
+   case HAL_PIXEL_FORMAT_RGB_888:
+   case HAL_PIXEL_FORMAT_BGR_888:
+      bpp = 3;
+      break;
    case HAL_PIXEL_FORMAT_RGB_565:
+   case HAL_PIXEL_FORMAT_BGR_565:
+   case HAL_PIXEL_FORMAT_RGBA_5551:
+   case HAL_PIXEL_FORMAT_RGBA_4444:
    case HAL_PIXEL_FORMAT_RG_88:
    case HAL_PIXEL_FORMAT_R16_UINT:
    case HAL_PIXEL_FORMAT_DEPTH_16:
@@ -213,6 +255,16 @@ get_fourcc_from_hal_format(int native)
    switch (native) {
    case HAL_PIXEL_FORMAT_RGB_565:
       return DRM_FORMAT_RGB565;
+   case HAL_PIXEL_FORMAT_BGR_565:
+      return DRM_FORMAT_BGR565;
+   case HAL_PIXEL_FORMAT_RGBA_5551:
+      return DRM_FORMAT_ABGR1555;
+   case HAL_PIXEL_FORMAT_RGBA_4444:
+      return DRM_FORMAT_ABGR4444;
+   case HAL_PIXEL_FORMAT_RGB_888:
+      return DRM_FORMAT_BGR888;
+   case HAL_PIXEL_FORMAT_BGR_888:
+      return DRM_FORMAT_RGB888;
    case HAL_PIXEL_FORMAT_BGRA_8888:
       return DRM_FORMAT_ARGB8888;
    case HAL_PIXEL_FORMAT_RGBA_8888:
@@ -295,12 +347,15 @@ bufferinfo_from_ycbcr(const struct android_ycbcr *ycbcr,
    switch (drm_fourcc) {
    case DRM_FORMAT_NV12:
    case DRM_FORMAT_NV21:
+   case DRM_FORMAT_NV16:
    case DRM_FORMAT_P010:
    case DRM_FORMAT_NV15:
       out->num_planes = 2;
       break;
    case DRM_FORMAT_AYUV:
    case DRM_FORMAT_XYUV8888:
+   case DRM_FORMAT_YUYV:
+   case DRM_FORMAT_UYVY:
       out->num_planes = 1;
       break;
    default:

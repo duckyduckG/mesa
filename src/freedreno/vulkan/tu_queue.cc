@@ -527,10 +527,12 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
       }
    }
 
-   autotune_cs = device->autotune->on_submit(cmd_buffers, cmdbuf_count);
-   if (autotune_cs) {
-      submit_add_entries(device, submit, &dump_cmds, autotune_cs->entries,
-                         autotune_cs->entry_count);
+   if (!vk_submit->is_protected) {
+      autotune_cs = device->autotune->on_submit(cmd_buffers, cmdbuf_count);
+      if (autotune_cs) {
+         submit_add_entries(device, submit, &dump_cmds, autotune_cs->entries,
+                            autotune_cs->entry_count);
+      }
    }
 
    if (cmdbuf_count && FD_RD_DUMP(ENABLE) &&
@@ -588,6 +590,8 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
             &vk_submit->command_buffers[i]->base);
    }
 #endif
+
+   queue->last_submit_protected = vk_submit->is_protected;
 
    result =
       tu_queue_submit(queue, submit, vk_submit->waits, vk_submit->wait_count,

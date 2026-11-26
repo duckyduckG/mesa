@@ -132,10 +132,16 @@ tu_GetDeviceBufferMemoryRequirements(
    uint32_t alignment =
       (pInfo->pCreateInfo->flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) ?
       os_page_size : 64;
+   uint32_t memory_type_bits =
+      (1u << device->physical_device->memory.non_lazy_type_count) - 1;
+   if ((pInfo->pCreateInfo->flags & VK_BUFFER_CREATE_PROTECTED_BIT) &&
+       device->physical_device->memory.protected_type_idx >= 0) {
+      memory_type_bits = 1u << device->physical_device->memory.protected_type_idx;
+   }
    pMemoryRequirements->memoryRequirements = (VkMemoryRequirements) {
       .size = MAX2(align64(size, alignment), size),
       .alignment = alignment,
-      .memoryTypeBits = (1 << device->physical_device->memory.non_lazy_type_count) - 1,
+      .memoryTypeBits = memory_type_bits,
    };
 
    vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {

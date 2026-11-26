@@ -1408,10 +1408,19 @@ tu_get_image_memory_requirements(struct tu_device *dev, struct tu_image *image,
    /* Only expose the lazy memory type for images with TRANSIENT_ATTACHMENT
     * usage.
     */
+   uint32_t non_protected_type_count =
+      dev->physical_device->memory.protected_type_idx >= 0 ?
+      (uint32_t)dev->physical_device->memory.protected_type_idx :
+      dev->physical_device->memory.type_count;
    uint32_t type_count =
       (image->vk.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) ?
-      dev->physical_device->memory.type_count :
+      non_protected_type_count :
       dev->physical_device->memory.non_lazy_type_count;
+   uint32_t memory_type_bits = (1u << type_count) - 1;
+   if ((image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT) &&
+       dev->physical_device->memory.protected_type_idx >= 0) {
+      memory_type_bits = 1u << dev->physical_device->memory.protected_type_idx;
+   }
 
    pMemoryRequirements->memoryRequirements = (VkMemoryRequirements) {
       /* Due to how we fake the sparse tile size, the real size may not be
@@ -1420,7 +1429,7 @@ tu_get_image_memory_requirements(struct tu_device *dev, struct tu_image *image,
        */
       .size = align64(image->total_size, alignment),
       .alignment = alignment,
-      .memoryTypeBits = (1 << type_count) - 1,
+      .memoryTypeBits = memory_type_bits,
    };
 
    vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
