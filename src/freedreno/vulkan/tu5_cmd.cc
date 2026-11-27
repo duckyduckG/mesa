@@ -1420,8 +1420,10 @@ tu5_emit_zs(struct tu_cmd_buffer *cmd,
    const struct tu_image_view *iview = cmd->state.attachments[a];
    const struct tu_render_pass_attachment *attachment =
       &cmd->state.pass->attachments[a];
-   enum a5xx_depth_format fmt =
-      (enum a5xx_depth_format) tu5_pipe2depth(vk_format_to_pipe_format(attachment->format));
+   bool is_s8 = attachment->format == VK_FORMAT_S8_UINT;
+   enum a5xx_depth_format fmt = is_s8
+      ? DEPTH5_32
+      : (enum a5xx_depth_format) tu5_pipe2depth(vk_format_to_pipe_format(attachment->format));
    const uint32_t layer = cmd->state.sw_multiview ? cmd->state.sw_view_index : layer_override;
    const struct fdl6_view *depth_view = tu_image_view_fdl_view(iview, false);
    const struct fdl6_view *stencil_view = tu_image_view_fdl_view(iview, true);
@@ -1429,7 +1431,11 @@ tu5_emit_zs(struct tu_cmd_buffer *cmd,
    uint64_t depth_base;
    uint32_t depth_pitch;
    uint32_t depth_layer_size;
-   if (gmem) {
+   if (is_s8) {
+      depth_base = 0;
+      depth_pitch = 0;
+      depth_layer_size = 0;
+   } else if (gmem) {
       const uint32_t tile_w = cmd->state.tiling->tile0.width;
       const uint32_t tile_h = cmd->state.tiling->tile0.height;
       const uint32_t depth_cpp =
@@ -1468,7 +1474,7 @@ tu5_emit_zs(struct tu_cmd_buffer *cmd,
          const uint32_t tile_h = cmd->state.tiling->tile0.height;
          stencil_base = attachment->format == VK_FORMAT_D32_SFLOAT_S8_UINT
                            ? tu_attachment_gmem_offset_stencil(cmd, attachment, layer)
-                           : depth_base;
+                           : tu_attachment_gmem_offset(cmd, attachment, layer);
          stencil_pitch = tile_w * attachment->samples;
          stencil_layer_size = stencil_pitch * tile_h;
       } else {
