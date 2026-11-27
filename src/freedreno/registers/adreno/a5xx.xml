@@ -194,6 +194,7 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 	<value value="0x82" name="TFMT5_32_32_32_32_FLOAT"/>
 	<value value="0x83" name="TFMT5_32_32_32_32_UINT"/>
 	<value value="0x84" name="TFMT5_32_32_32_32_SINT"/>
+	<value value="0x8e" name="TFMT5_R8_G8B8_2PLANE_420_UNORM"/>
 	<value value="0xa0" name="TFMT5_X8Z24_UNORM"/>
 
 	<value value="0xab" name="TFMT5_ETC2_RG11_UNORM"/>
@@ -2910,6 +2911,8 @@ different border-color states per texture..  Looks something like:
 		<bitfield name="SWIZ_Z" low="10" high="12" type="a5xx_tex_swiz"/>
 		<bitfield name="SWIZ_W" low="13" high="15" type="a5xx_tex_swiz"/>
 		<bitfield name="MIPLVLS" low="16" high="19" type="uint"/>
+		<bitfield name="CHROMA_MIDPOINT_X" pos="16" type="boolean"/>
+		<bitfield name="CHROMA_MIDPOINT_Y" pos="18" type="boolean"/>
 		<bitfield name="SAMPLES" low="20" high="21" type="a3xx_msaa_samples"/>
 		<bitfield name="FMT" low="22" high="29" type="a5xx_tex_fmt"/>
 		<bitfield name="SWAP" low="30" high="31" type="a3xx_color_swap"/>
@@ -2957,7 +2960,9 @@ different border-color states per texture..  Looks something like:
 		<bitfield name="BASE_HI" low="0" high="16"/>
 		<bitfield name="DEPTH" low="17" high="29" type="uint"/>
 	</reg32>
-	<reg32 offset="6" name="6"/>
+	<reg32 offset="6" name="6">
+		<bitfield name="PLANE_PITCH" low="13" high="21" shr="6" type="uint"/>
+	</reg32>
 	<reg32 offset="7" name="7"/>
 	<reg32 offset="8" name="8"/>
 	<reg32 offset="9" name="9"/>

@@ -1195,13 +1195,13 @@ lower_tex_immutable(struct tu_device *dev,
       array_index = MIN2(array_index, binding->array_size - 1);
    }
 
-   if (dev->physical_device->info->chip != 5) {
-      const struct vk_ycbcr_conversion_state *ycbcr_samplers =
-         tu_immutable_ycbcr_samplers(set_layout, binding);
-      if (ycbcr_samplers) {
-         const struct vk_ycbcr_conversion_state *ycbcr_sampler = ycbcr_samplers + array_index;
+   const struct vk_ycbcr_conversion_state *ycbcr_samplers =
+      tu_immutable_ycbcr_samplers(set_layout, binding);
+   if (ycbcr_samplers) {
+      const struct vk_ycbcr_conversion_state *ycbcr_sampler = ycbcr_samplers + array_index;
+      if (dev->physical_device->info->chip != 5 ||
+          ycbcr_sampler->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM)
          lower_tex_ycbcr(ycbcr_sampler, builder, tex);
-      }
    }
 
    const struct tu_sampler *samplers =
@@ -1958,6 +1958,7 @@ tu5_lookup_ycbcr_conversion(const void *data,
    const struct vk_ycbcr_conversion_state *state =
       ycbcr_samplers + MIN2(array_index, array_size - 1);
    if (state->format == VK_FORMAT_UNDEFINED ||
+       state->format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
        !vk_format_get_ycbcr_info(state->format))
       return NULL;
 

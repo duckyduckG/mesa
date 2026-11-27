@@ -559,17 +559,22 @@ tu5_emit_stage_tex_and_samp(const struct tu_cmd_buffer *cmd,
                             compute, NULL);
          if (desc) {
             static const uint32_t zero_pad[6] = {};
-            if (b->tex[i].plane == 0) {
-               tu_cs_emit_array(cs, desc, 6);
-            } else if (b->tex[i].plane == 1) {
-               tu_cs_emit_array(cs, &desc[6], 6);
+            uint32_t fmt = (desc[0] & A5XX_TEX_CONST_0_FMT__MASK) >> A5XX_TEX_CONST_0_FMT__SHIFT;
+            if (b->tex[i].plane == 0 && fmt == TFMT5_R8_G8B8_2PLANE_420_UNORM) {
+               tu_cs_emit_array(cs, desc, 12);
             } else {
-               uint32_t p2[6] = {
-                  desc[6], desc[7], desc[12], desc[13], desc[14], desc[15],
-               };
-               tu_cs_emit_array(cs, p2, 6);
+               if (b->tex[i].plane == 0) {
+                  tu_cs_emit_array(cs, desc, 6);
+               } else if (b->tex[i].plane == 1) {
+                  tu_cs_emit_array(cs, &desc[6], 6);
+               } else {
+                  uint32_t p2[6] = {
+                     desc[6], desc[7], desc[12], desc[13], desc[14], desc[15],
+                  };
+                  tu_cs_emit_array(cs, p2, 6);
+               }
+               tu_cs_emit_array(cs, zero_pad, 6);
             }
-            tu_cs_emit_array(cs, zero_pad, 6);
          } else {
             static const uint32_t zero_tex[12] = {};
             tu_cs_emit_array(cs, zero_tex, 12);

@@ -379,8 +379,12 @@ ubwc_possible(struct tu_device *device,
          return false;
       if (type != VK_IMAGE_TYPE_2D || mip_levels > 1 ||
           samples != VK_SAMPLE_COUNT_1_BIT ||
-          vk_format_is_depth_or_stencil(format) ||
-          vk_format_get_plane_count(format) > 1)
+          vk_format_is_depth_or_stencil(format))
+         return false;
+      if (vk_format_get_plane_count(format) > 1 &&
+          (format != VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
+           (usage & (VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))))
          return false;
    }
 
@@ -988,7 +992,7 @@ relayout_planes:
     * across all planes; if any plane fell back to linear or non-UBWC, align all
     * planes to match so TPL1 and r2d/r3d copies agree.
     */
-   if (CHIP != A5XX && !plane_layouts && !force_ubwc &&
+   if (!plane_layouts && !force_ubwc &&
        vk_format_get_plane_count(image->vk.format) > 1) {
       bool any_linear = false;
       bool any_no_ubwc = false;

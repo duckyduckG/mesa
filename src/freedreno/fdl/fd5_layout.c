@@ -29,8 +29,17 @@ fdl5_get_ubwc_blockwidth(const struct fdl_layout *layout,
       {  0, 0 },
    };
 
-   if (fdl6_is_r8g8_layout(layout)) {
+   unsigned num_planes = util_format_get_num_planes(layout->format);
+
+   if (fdl6_is_r8g8_layout(layout) || (num_planes == 2 && layout->plane == 1)) {
       *blockwidth = 16;
+      *blockheight = 8;
+      return;
+   }
+
+   if (layout->format == PIPE_FORMAT_Y8_UNORM ||
+       (num_planes == 2 && layout->plane == 0)) {
+      *blockwidth = 32;
       *blockheight = 8;
       return;
    }
@@ -66,6 +75,7 @@ fdl5_layout_image(struct fdl_layout *layout, const struct fdl_image_params *para
 
    layout->tile_mode = params->tile_mode;
    layout->ubwc = params->ubwc && layout->tile_mode != 0;
+   layout->plane = params->plane;
    layout->base_align = layout->tile_mode ? 4096 : 64;
    layout->linear_fallback_threshold_texels = FDL_LINEAR_FALLBACK_THRESHOLD;
 
@@ -97,7 +107,9 @@ fdl5_layout_image(struct fdl_layout *layout, const struct fdl_image_params *para
 
    uint32_t layers_in_level = layout->layer_first ? 1 : params->array_size;
 
-   if (layout->cpp < 4 && layout->tile_mode)
+   if (layout->tile_mode && (fdl6_is_r8g8_layout(layout) || layout->cpp == 1))
+      fdl_set_pitchalign(layout, 7);
+   else if (layout->cpp < 4 && layout->tile_mode)
       fdl_set_pitchalign(layout, fdl_cpp_shift(layout) + 7);
    else
       fdl_set_pitchalign(layout, fdl_cpp_shift(layout) + 6);

@@ -351,6 +351,10 @@ tu5_format_color(enum pipe_format format, bool linear)
 struct tu5_native_format
 tu5_format_texture(enum pipe_format format, bool linear)
 {
+   if (format == PIPE_FORMAT_G8_B8R8_420_UNORM ||
+       format == PIPE_FORMAT_R8_G8B8_420_UNORM)
+      return { TFMT5_R8_G8B8_2PLANE_420_UNORM, WZYX, true };
+
    if (tu5_format_is_ycbcr_multiplane(format))
       return { TFMT5_8_UNORM, WZYX, true };
 

@@ -190,7 +190,14 @@ tu5_fill_tex_const(uint32_t dst[6],
    uint64_t base_addr = args->iova + offset;
 
    unsigned char format_swiz[4];
-   fdl6_format_swiz(format, false, format_swiz);
+   if (format == PIPE_FORMAT_G8_B8R8_420_UNORM) {
+      format_swiz[0] = PIPE_SWIZZLE_Z;
+      format_swiz[1] = PIPE_SWIZZLE_Y;
+      format_swiz[2] = PIPE_SWIZZLE_X;
+      format_swiz[3] = PIPE_SWIZZLE_1;
+   } else {
+      fdl6_format_swiz(format, false, format_swiz);
+   }
 
    const struct util_format_description *desc = util_format_description(format);
    if (desc->nr_channels == 4 && desc->swizzle[3] == PIPE_SWIZZLE_1)
@@ -328,17 +335,34 @@ tu5_view_init(struct fdl6_view *iview,
    static const uint8_t id_swiz[4] = {
       PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y, PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W,
    };
-   const uint8_t *plane_swiz = multi_plane ? id_swiz : args->swiz;
+   bool hw_nv12 = args->format == PIPE_FORMAT_G8_B8R8_420_UNORM ||
+                  args->format == PIPE_FORMAT_R8_G8B8_420_UNORM;
+   const uint8_t *plane_swiz = (multi_plane && !hw_nv12) ? id_swiz : args->swiz;
 
    uint32_t storage_depth = 1;
-   tu5_fill_tex_const(iview->descriptor, layouts[0], format, plane_swiz,
+   tu5_fill_tex_const(iview->descriptor, layouts[0],
+                      hw_nv12 ? args->format : format, plane_swiz,
                       args, false, NULL, &storage_depth);
 
-   /* Pack multi-plane YCbCr descriptors into the unused dwords [6..15]:
-    * [6..11] = plane 1 TEX_CONST_0..5, and for 3-plane formats [12..15] store
-    * plane 2's TEX_CONST_2..5 (sharing plane 1's TEX_CONST_0..1).
-    */
-   if (multi_plane) {
+   if (hw_nv12) {
+      if (args->chroma_offsets[0] == FDL_CHROMA_LOCATION_MIDPOINT)
+         iview->descriptor[0] |= A5XX_TEX_CONST_0_CHROMA_MIDPOINT_X;
+      if (args->chroma_offsets[1] == FDL_CHROMA_LOCATION_MIDPOINT)
+         iview->descriptor[0] |= A5XX_TEX_CONST_0_CHROMA_MIDPOINT_Y;
+      bool uv_ubwc = fdl_ubwc_enabled(layouts[1], args->base_miplevel);
+      uint64_t uv_iova = args->plane_iova[1] ? args->plane_iova[1] : args->iova;
+      uint32_t uv_off = uv_ubwc
+         ? fdl_ubwc_offset(layouts[1], args->base_miplevel, args->base_array_layer)
+         : fdl_surface_offset(layouts[1], args->base_miplevel, args->base_array_layer);
+      uint64_t uv_addr = uv_iova + uv_off;
+      iview->descriptor[6] =
+         A5XX_TEX_CONST_6_PLANE_PITCH(fdl_pitch(layouts[1], args->base_miplevel));
+      iview->descriptor[7] = (uint32_t)(uv_addr & 0xffffffffu);
+      iview->descriptor[8] = (uint32_t)(uv_addr >> 32);
+      iview->descriptor[9] = 0;
+      iview->descriptor[10] = 0;
+      iview->descriptor[11] = 0;
+   } else if (multi_plane) {
       tu5_fill_tex_const(&iview->descriptor[6], layouts[1], layouts[1]->format,
                          id_swiz, args, false, NULL, NULL);
       if (n_planes > 2) {
