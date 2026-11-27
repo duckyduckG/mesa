@@ -175,6 +175,16 @@ os_log_message(const char *message)
  *  - GALLIUM_HUD -> mesa.gallium.hud
  *
  */
+static once_flag android_vendor_prop_once = ONCE_FLAG_INIT;
+static bool android_vendor_prop_readable = false;
+
+static void
+check_android_vendor_prop_readable(void)
+{
+   android_vendor_prop_readable =
+      access("/dev/__properties__/u:object_r:vendor_default_prop:s0", R_OK) == 0;
+}
+
 static char *
 os_get_android_option(const char *name)
 {
@@ -193,6 +203,8 @@ os_get_android_option(const char *name)
       }
    }
 
+   call_once(&android_vendor_prop_once, check_android_vendor_prop_readable);
+
    /* prefixes to search sorted by preference */
    const char *prefices[] =
    {
@@ -206,6 +218,8 @@ os_get_android_option(const char *name)
    char full_key[PROP_NAME_MAX];
    int len = 0;
    for (int i = 0; i < ARRAY_SIZE(prefices); i++) {
+      if (strcmp(prefices[i], "vendor.") == 0 && !android_vendor_prop_readable)
+         continue;
       strlcpy(full_key, prefices[i], PROP_NAME_MAX);
       strlcat(full_key, key, PROP_NAME_MAX);
       len = __system_property_get(full_key, os_android_option_value);
