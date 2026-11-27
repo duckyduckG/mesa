@@ -271,41 +271,13 @@ tu_autotune::config_t
 tu_autotune::get_env_config()
 {
    static std::once_flag once;
-   static config_t at_config;
+   static const char *algo_env_str = nullptr;
+   static uint32_t env_mod_flags = 0;
    std::call_once(once, [&] {
-      algorithm algo = device->physical_device->info->chip == 5
-                          ? algorithm::PREFER_SYSMEM
-                          : algorithm::DEFAULT;
-      const char *algo_str = os_get_option("TU_AUTOTUNE_ALGO");
-      std::string_view algo_strv;
-
-      if (algo_str)
-         algo_strv = algo_str;
-      else if (device->instance->drirc.perf.autotune_algo)
-         algo_strv = device->instance->drirc.perf.autotune_algo;
-
-      if (!algo_strv.empty()) {
-         if (algo_strv == "bandwidth") {
-            algo = algorithm::BANDWIDTH;
-         } else if (algo_strv == "profiled") {
-            algo = algorithm::PROFILED;
-         } else if (algo_strv == "profiled_imm") {
-            algo = algorithm::PROFILED_IMM;
-         } else if (algo_strv == "prefer_sysmem") {
-            algo = algorithm::PREFER_SYSMEM;
-         } else if (algo_strv == "prefer_gmem") {
-            algo = algorithm::PREFER_GMEM;
-         } else {
-            mesa_logw("Unknown TU_AUTOTUNE_ALGO '%s', using default", algo_strv.data());
-         }
-
-         if (TU_DEBUG(STARTUP))
-            mesa_logi("TU_AUTOTUNE_ALGO=%u (%s)", static_cast<uint8_t>(algo), algo_strv.data());
-      }
+      algo_env_str = os_get_option("TU_AUTOTUNE_ALGO");
 
       /* Parse the flags from the environment variable. */
       const char *flags_env_str = os_get_option("TU_AUTOTUNE_FLAGS");
-      uint32_t mod_flags = 0;
       if (flags_env_str) {
          static const struct debug_control tu_at_flags_control[] = {
             { "big_gmem", static_cast<uint32_t>(mod_flag::BIG_GMEM) },
@@ -314,19 +286,49 @@ tu_autotune::get_env_config()
             { NULL, 0 }
          };
 
-         mod_flags = parse_debug_string(flags_env_str, tu_at_flags_control);
+         env_mod_flags = parse_debug_string(flags_env_str, tu_at_flags_control);
          if (TU_DEBUG(STARTUP))
-            mesa_logi("TU_AUTOTUNE_FLAGS=0x%x (%s)", mod_flags, flags_env_str);
+            mesa_logi("TU_AUTOTUNE_FLAGS=0x%x (%s)", env_mod_flags, flags_env_str);
 
-         if ((mod_flags & ~supported_mod_flags) != 0) {
-            mesa_logw("Unsupported TU_AUTOTUNE_FLAGS=0x%x, supported flags: 0x%x", mod_flags, supported_mod_flags);
-            mod_flags &= supported_mod_flags;
+         if ((env_mod_flags & ~supported_mod_flags) != 0) {
+            mesa_logw("Unsupported TU_AUTOTUNE_FLAGS=0x%x, supported flags: 0x%x", env_mod_flags, supported_mod_flags);
+            env_mod_flags &= supported_mod_flags;
          }
       }
-
-      assert(static_cast<uint8_t>(mod_flags) == mod_flags);
-      at_config = config_t(algo, static_cast<uint8_t>(mod_flags));
    });
+
+   algorithm algo = device->physical_device->info->chip == 5
+                       ? algorithm::PREFER_SYSMEM
+                       : algorithm::DEFAULT;
+   std::string_view algo_strv;
+
+   if (algo_env_str)
+      algo_strv = algo_env_str;
+   else if (device->physical_device->info->chip >= 6 &&
+            device->instance->drirc.perf.autotune_algo)
+      algo_strv = device->instance->drirc.perf.autotune_algo;
+
+   if (!algo_strv.empty()) {
+      if (algo_strv == "bandwidth") {
+         algo = algorithm::BANDWIDTH;
+      } else if (algo_strv == "profiled") {
+         algo = algorithm::PROFILED;
+      } else if (algo_strv == "profiled_imm") {
+         algo = algorithm::PROFILED_IMM;
+      } else if (algo_strv == "prefer_sysmem") {
+         algo = algorithm::PREFER_SYSMEM;
+      } else if (algo_strv == "prefer_gmem") {
+         algo = algorithm::PREFER_GMEM;
+      } else {
+         mesa_logw("Unknown TU_AUTOTUNE_ALGO '%s', using default", algo_strv.data());
+      }
+
+      if (TU_DEBUG(STARTUP))
+         mesa_logi("TU_AUTOTUNE_ALGO=%u (%s)", static_cast<uint8_t>(algo), algo_strv.data());
+   }
+
+   assert(static_cast<uint8_t>(env_mod_flags) == env_mod_flags);
+   config_t at_config = config_t(algo, static_cast<uint8_t>(env_mod_flags));
 
    if (TU_DEBUG(STARTUP))
       mesa_logi("TU_AUTOTUNE: %s", at_config.to_string().c_str());
