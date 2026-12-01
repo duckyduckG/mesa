@@ -3920,13 +3920,18 @@ tu_AllocateMemory(VkDevice _device,
 #if DETECT_OS_ANDROID
       AHardwareBuffer_Desc ahb_desc;
       AHardwareBuffer_describe(mem->vk.ahardware_buffer, &ahb_desc);
-      if (ahb_desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT)
-         alloc_flags |= TU_BO_ALLOC_PROTECTED;
-      const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
-      assert(handle->numFds > 0);
-      size_t size = lseek(handle->data[0], 0, SEEK_END);
-      result = tu_bo_init_dmabuf(device, &mem->bo, size, alignment, alloc_flags,
-                                 handle->data[0]);
+      if ((ahb_desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT) &&
+          !device->vk.enabled_features.protectedMemory) {
+         result = vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
+      } else {
+         if (ahb_desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT)
+            alloc_flags |= TU_BO_ALLOC_PROTECTED;
+         const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+         assert(handle->numFds > 0);
+         size_t size = lseek(handle->data[0], 0, SEEK_END);
+         result = tu_bo_init_dmabuf(device, &mem->bo, size, alignment, alloc_flags,
+                                    handle->data[0]);
+      }
 #else
       result = VK_ERROR_FEATURE_NOT_PRESENT;
 #endif

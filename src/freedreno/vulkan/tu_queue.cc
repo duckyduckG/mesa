@@ -451,12 +451,16 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
    if (result != VK_SUCCESS)
       return result;
 
+   bool is_protected = vk_submit->is_protected;
    bool has_trace_points = false;
    static_assert(offsetof(struct tu_cmd_buffer, vk) == 0,
                  "vk must be first member of tu_cmd_buffer");
    for (unsigned i = 0; i < vk_submit->command_buffer_count; i++) {
       if (u_trace_enabled && u_trace_has_points(&cmd_buffers[i]->trace))
          has_trace_points = true;
+      if (cmd_buffers[i]->vk.pool &&
+          (cmd_buffers[i]->vk.pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT))
+         is_protected = true;
    }
 
    struct tu_u_trace_submission_data *u_trace_submission_data = NULL;
@@ -527,7 +531,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
       }
    }
 
-   if (!vk_submit->is_protected) {
+   if (!is_protected) {
       autotune_cs = device->autotune->on_submit(cmd_buffers, cmdbuf_count);
       if (autotune_cs) {
          submit_add_entries(device, submit, &dump_cmds, autotune_cs->entries,
@@ -591,7 +595,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
    }
 #endif
 
-   queue->last_submit_protected = vk_submit->is_protected;
+   queue->last_submit_protected = is_protected;
 
    result =
       tu_queue_submit(queue, submit, vk_submit->waits, vk_submit->wait_count,
