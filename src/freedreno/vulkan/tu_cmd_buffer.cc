@@ -1541,6 +1541,12 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
       return true;
    }
 
+   if (cmd->vk.pool &&
+       (cmd->vk.pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT)) {
+      cmd->state.rp.force_render_mode_reason = "Protected command buffer";
+      return true;
+   }
+
    if (cmd->device->physical_device->info->chip == 5) {
       if (cmd->state.gmem_layout == TU_GMEM_LAYOUT_AVOID_CCU) {
          cmd->state.rp.force_render_mode_reason = "A5XX GMEM layout incompatible";
