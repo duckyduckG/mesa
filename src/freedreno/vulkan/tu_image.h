@@ -80,6 +80,9 @@ struct tu_image
    uint64_t yuv_repack_id;
    struct tu_cs repack_cs;
    bool repack_cs_initialized;
+   struct tu_queue *repack_last_queue;
+   uint32_t repack_last_fence;
+   bool repack_submitted;
 
    /* Identity of the image for RP hashing and analysis, per
     * tu_image_id_mode. 0 means no identity was assigned and must never

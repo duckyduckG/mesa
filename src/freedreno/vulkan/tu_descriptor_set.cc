@@ -733,7 +733,7 @@ tu_descriptor_set_destroy(struct tu_device *device,
 {
    assert(!pool->host_memory_base);
 
-   util_dynarray_fini(&set->yuv_repack_ids);
+   util_dynarray_fini(&set->yuv_repack_slots);
 
    if (set->size) {
       util_vma_heap_free(&pool->bo_heap,
@@ -879,7 +879,7 @@ tu_destroy_descriptor_pool_entries(struct tu_device *device,
       if (!pool->host_memory_base)
          tu_descriptor_set_destroy(device, pool, set);
       else
-         util_dynarray_fini(&set->yuv_repack_ids);
+         util_dynarray_fini(&set->yuv_repack_slots);
    }
 
    list_inithead(&pool->desc_sets);
@@ -999,7 +999,7 @@ tu_FreeDescriptorSets(VkDevice _device,
       if (set && !pool->host_memory_base)
          tu_descriptor_set_destroy(device, pool, set);
       else if (set)
-         util_dynarray_fini(&set->yuv_repack_ids);
+         util_dynarray_fini(&set->yuv_repack_slots);
    }
    return VK_SUCCESS;
 }
@@ -1284,15 +1284,58 @@ sampler_has_subsampled_bit(const struct tu_descriptor_update_template_sampler *s
 }
 
 static void
+tu_descriptor_set_set_yuv_repack(struct tu_descriptor_set *set,
+                                 uint32_t offset,
+                                 uint64_t id)
+{
+   struct tu_yuv_repack_slot *slots =
+      static_cast<struct tu_yuv_repack_slot *>(set->yuv_repack_slots.data);
+   unsigned count = util_dynarray_num_elements(&set->yuv_repack_slots,
+                                               struct tu_yuv_repack_slot);
+   for (unsigned i = 0; i < count; i++) {
+      if (slots[i].offset == offset) {
+         if (id) {
+            slots[i].id = id;
+         } else {
+            slots[i] = slots[count - 1];
+            set->yuv_repack_slots.size -= sizeof(struct tu_yuv_repack_slot);
+         }
+         return;
+      }
+   }
+   if (id) {
+      struct tu_yuv_repack_slot entry = { offset, id };
+      util_dynarray_append(&set->yuv_repack_slots, entry);
+   }
+}
+
+static uint64_t
+tu_descriptor_set_find_yuv_repack(const struct tu_descriptor_set *set,
+                                  uint32_t offset)
+{
+   const struct tu_yuv_repack_slot *slots =
+      static_cast<const struct tu_yuv_repack_slot *>(set->yuv_repack_slots.data);
+   unsigned count = util_dynarray_num_elements(&set->yuv_repack_slots,
+                                               struct tu_yuv_repack_slot);
+   for (unsigned i = 0; i < count; i++) {
+      if (slots[i].offset == offset)
+         return slots[i].id;
+   }
+   return 0;
+}
+
+static void
 tu_descriptor_set_track_image_info(struct tu_descriptor_set *set,
+                                   uint32_t offset,
                                    const VkDescriptorImageInfo *ii)
 {
-   if (!ii || !ii->imageView)
-      return;
-
-   VK_FROM_HANDLE(tu_image_view, iv, ii->imageView);
-   if (iv && iv->image && iv->image->has_yuv_repack && iv->image->yuv_repack_id)
-      tu_dynarray_add_unique_u64(&set->yuv_repack_ids, iv->image->yuv_repack_id);
+   uint64_t id = 0;
+   if (ii && ii->imageView) {
+      VK_FROM_HANDLE(tu_image_view, iv, ii->imageView);
+      if (iv && iv->image && iv->image->has_yuv_repack && iv->image->yuv_repack_id)
+         id = iv->image->yuv_repack_id;
+   }
+   tu_descriptor_set_set_yuv_repack(set, offset, id);
 }
 
 static void
@@ -1545,7 +1588,7 @@ tu_update_descriptor_sets(const struct tu_device *device,
                           ii->imageLayout);
             }
             write_image_descriptor(ptr, writeset->descriptorType, writeset->pImageInfo + j);
-            tu_descriptor_set_track_image_info(set, writeset->pImageInfo + j);
+            tu_descriptor_set_track_image_info(set, ptr - set->mapped_ptr, writeset->pImageInfo + j);
             break;
          case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
             if (tu_dbg_log_enabled()) {
@@ -1562,7 +1605,7 @@ tu_update_descriptor_sets(const struct tu_device *device,
             write_combined_image_sampler_descriptor(
                ptr, writeset->descriptorType, writeset->pImageInfo + j, !samplers,
                sampler_has_subsampled_bit(samplers, writeset->dstArrayElement + j));
-            tu_descriptor_set_track_image_info(set, writeset->pImageInfo + j);
+            tu_descriptor_set_track_image_info(set, ptr - set->mapped_ptr, writeset->pImageInfo + j);
 
             if (copy_immutable_samplers)
                write_sampler_push(ptr + FDL6_TEX_CONST_DWORDS, &samplers[writeset->dstArrayElement + j]);
@@ -1666,13 +1709,16 @@ tu_update_descriptor_sets(const struct tu_device *device,
 
       for (j = 0; j < copyset->descriptorCount; ++j) {
          memcpy(dst_ptr, src_ptr, copy_size);
+         if (!vk_descriptor_type_is_dynamic(src_binding_layout->type) &&
+             (src_set->yuv_repack_slots.size || dst_set->yuv_repack_slots.size)) {
+            uint64_t id = tu_descriptor_set_find_yuv_repack(
+               src_set, src_ptr - src_set->mapped_ptr);
+            tu_descriptor_set_set_yuv_repack(
+               dst_set, dst_ptr - dst_set->mapped_ptr, id);
+         }
 
          src_ptr += src_binding_layout->size / 4;
          dst_ptr += dst_binding_layout->size / 4;
-      }
-
-      util_dynarray_foreach (&src_set->yuv_repack_ids, uint64_t, id) {
-         tu_dynarray_add_unique_u64(&dst_set->yuv_repack_ids, *id);
       }
    }
 }
@@ -1939,7 +1985,7 @@ tu_update_descriptor_set_with_template(
          case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
             const VkDescriptorImageInfo *ii = static_cast<const VkDescriptorImageInfo *>(src);
             write_image_descriptor(ptr, templ->entry[i].descriptor_type, ii);
-            tu_descriptor_set_track_image_info(set, ii);
+            tu_descriptor_set_track_image_info(set, ptr - set->mapped_ptr, ii);
             break;
          }
          case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: {
@@ -1947,7 +1993,7 @@ tu_update_descriptor_set_with_template(
             write_combined_image_sampler_descriptor(ptr, templ->entry[i].descriptor_type,
                                                     ii, !samplers,
                                                     sampler_has_subsampled_bit(samplers, j));
-            tu_descriptor_set_track_image_info(set, ii);
+            tu_descriptor_set_track_image_info(set, ptr - set->mapped_ptr, ii);
             if (templ->entry[i].copy_immutable_samplers)
                write_sampler_push(ptr + FDL6_TEX_CONST_DWORDS, &samplers[j]);
             break;

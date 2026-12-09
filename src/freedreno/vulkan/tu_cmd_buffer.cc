@@ -4573,7 +4573,7 @@ tu_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
                                         &cmd_buffer->descriptors[i].push_set.layout->vk);
       vk_free(&cmd_buffer->device->vk.alloc,
               cmd_buffer->descriptors[i].push_set.mapped_ptr);
-      util_dynarray_fini(&cmd_buffer->descriptors[i].push_set.yuv_repack_ids);
+      util_dynarray_fini(&cmd_buffer->descriptors[i].push_set.yuv_repack_slots);
    }
 
    util_dynarray_fini(&cmd_buffer->yuv_repack_ids);
@@ -4655,7 +4655,7 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
                                         &cmd_buffer->descriptors[i].push_set.layout->vk);
       }
       vk_free(&cmd_buffer->device->vk.alloc, cmd_buffer->descriptors[i].push_set.mapped_ptr);
-      util_dynarray_fini(&cmd_buffer->descriptors[i].push_set.yuv_repack_ids);
+      util_dynarray_fini(&cmd_buffer->descriptors[i].push_set.yuv_repack_slots);
       memset(&cmd_buffer->descriptors[i].push_set, 0, sizeof(cmd_buffer->descriptors[i].push_set));
       cmd_buffer->descriptors[i].push_set.base.type = VK_OBJECT_TYPE_DESCRIPTOR_SET;
       cmd_buffer->descriptors[i].max_sets_bound = 0;
@@ -5235,9 +5235,9 @@ tu_bind_descriptor_sets(struct tu_cmd_buffer *cmd,
       if (!set)
          continue;
 
-      util_dynarray_foreach (&set->yuv_repack_ids, uint64_t, id) {
-         if (!tu_dynarray_contains_u64(&cmd->repacked_in_barrier_ids, *id))
-            tu_dynarray_add_unique_u64(&cmd->yuv_repack_ids, *id);
+      util_dynarray_foreach (&set->yuv_repack_slots, struct tu_yuv_repack_slot, slot) {
+         if (!tu_dynarray_contains_u64(&cmd->repacked_in_barrier_ids, slot->id))
+            tu_dynarray_add_unique_u64(&cmd->yuv_repack_ids, slot->id);
       }
 
       if (set->layout->has_inline_uniforms)
@@ -5627,7 +5627,7 @@ tu_push_descriptor_set(struct tu_cmd_buffer *cmd,
       return;
    }
 
-   util_dynarray_clear(&set->yuv_repack_ids);
+   util_dynarray_clear(&set->yuv_repack_slots);
    tu_update_descriptor_sets<CHIP>(cmd->device, tu_descriptor_set_to_handle(set),
                                    info->descriptorWriteCount,
                                    info->pDescriptorWrites, 0, NULL);
@@ -5694,7 +5694,7 @@ tu_CmdPushDescriptorSetWithTemplate2KHR(
       return;
    }
 
-   util_dynarray_clear(&set->yuv_repack_ids);
+   util_dynarray_clear(&set->yuv_repack_slots);
    tu_update_descriptor_set_with_template<CHIP>(
       cmd->device, set,
       pPushDescriptorSetWithTemplateInfo->descriptorUpdateTemplate,

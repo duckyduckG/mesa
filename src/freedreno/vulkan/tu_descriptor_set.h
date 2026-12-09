@@ -121,6 +121,12 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_pipeline_layout, base, VkPipelineLayout,
 
 void tu_pipeline_layout_init(struct tu_pipeline_layout *layout);
 
+struct tu_yuv_repack_slot
+{
+   uint32_t offset;
+   uint64_t id;
+};
+
 struct tu_descriptor_set
 {
    struct vk_object_base base;
@@ -144,7 +150,7 @@ struct tu_descriptor_set
 
    uint32_t *dynamic_descriptors;
 
-   struct util_dynarray yuv_repack_ids;
+   struct util_dynarray yuv_repack_slots;
 };
 VK_DEFINE_NONDISP_HANDLE_CASTS(tu_descriptor_set, base, VkDescriptorSet,
                                VK_OBJECT_TYPE_DESCRIPTOR_SET)

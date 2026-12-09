@@ -420,6 +420,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
    struct tu_device *device = queue->device;
    bool u_trace_enabled = u_trace_should_process(&queue->device->trace_context);
    struct util_dynarray dump_cmds;
+   struct util_dynarray repack_imgs = UTIL_DYNARRAY_INIT;
    struct tu_cs *autotune_cs = NULL;
 
    if (vk_submit->buffer_bind_count ||
@@ -485,7 +486,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
          device, cmd_buffers, cmdbuf_count, &u_trace_submission_data);
    }
 
-   {
+   if (!is_protected) {
       struct util_dynarray repack_ids = UTIL_DYNARRAY_INIT;
       for (uint32_t i = 0; i < cmdbuf_count; i++) {
          util_dynarray_foreach (&cmd_buffers[i]->yuv_repack_ids, uint64_t, id) {
@@ -502,6 +503,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
                submit_add_entries(device, submit, &dump_cmds,
                                   img->repack_cs.entries,
                                   img->repack_cs.entry_count);
+               util_dynarray_append(&repack_imgs, img);
             }
          }
          mtx_unlock(&device->yuv_repack_mutex);
@@ -630,6 +632,17 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
       }
    }
 
+   if (repack_imgs.size > 0) {
+      mtx_lock(&device->yuv_repack_mutex);
+      util_dynarray_foreach (&repack_imgs, struct tu_image *, img_ptr) {
+         struct tu_image *img = *img_ptr;
+         img->repack_last_queue = queue;
+         img->repack_last_fence = queue->fence;
+         img->repack_submitted = true;
+      }
+      mtx_unlock(&device->yuv_repack_mutex);
+   }
+
    device->submit_count++;
 
    pthread_mutex_unlock(&device->submit_mutex);
@@ -638,6 +651,7 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
    u_trace_context_process(&device->trace_context, false);
 
 out:
+   util_dynarray_fini(&repack_imgs);
    tu_submit_finish(device, submit);
 
 fail_create_submit:

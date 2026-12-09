@@ -1365,9 +1365,23 @@ tu_DestroyImage(VkDevice _device,
    }
 
    if (image->yuv_repack_id) {
+      struct tu_queue *wait_queue = NULL;
+      uint32_t wait_fence = 0;
+      bool need_wait = false;
+
+      pthread_mutex_lock(&device->submit_mutex);
       mtx_lock(&device->yuv_repack_mutex);
       list_delinit(&image->yuv_repack_link);
+      if (image->repack_submitted && image->repack_last_queue) {
+         wait_queue = image->repack_last_queue;
+         wait_fence = image->repack_last_fence;
+         need_wait = true;
+      }
       mtx_unlock(&device->yuv_repack_mutex);
+      pthread_mutex_unlock(&device->submit_mutex);
+
+      if (need_wait && !vk_device_is_lost(&device->vk))
+         tu_queue_wait_fence(wait_queue, wait_fence, 1000000000ULL);
    }
 
    if (image->repack_cs_initialized)
