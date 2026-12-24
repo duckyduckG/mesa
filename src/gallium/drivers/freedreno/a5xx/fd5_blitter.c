@@ -185,7 +185,7 @@ can_do_blit(const struct pipe_blit_info *info)
 static void
 emit_setup(struct fd_ringbuffer *ring, const struct fd_screen *screen)
 {
-   uint32_t hbb = screen->highest_bank_bit - 13;
+   uint32_t hbb = screen->info->highest_bank_bit - 13;
    OUT_PKT4(ring, REG_A5XX_RB_RENDER_CNTL, 1);
    OUT_RING(ring, 0x00000008);
 

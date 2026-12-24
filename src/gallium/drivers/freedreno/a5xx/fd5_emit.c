@@ -960,7 +960,7 @@ void
 fd5_emit_restore(struct fd_batch *batch, struct fd_ringbuffer *ring)
 {
    struct fd_context *ctx = batch->ctx;
-   uint32_t hbb = ctx->screen->highest_bank_bit - 13;
+   uint32_t hbb = ctx->screen->info->highest_bank_bit - 13;
 
    fd5_set_render_mode(ctx, ring, BYPASS);
    fd5_cache_flush(batch, ring);
