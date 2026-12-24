@@ -62,9 +62,9 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 </enum>
 
 <enum name="a5xx_ccu_cache_size">
-	<value value="0x0" name="CCU_CACHE_SIZE_FULL"/>
-	<value value="0x1" name="CCU_CACHE_SIZE_HALF"/>
-	<value value="0x2" name="CCU_CACHE_SIZE_QUARTER"/>
+	<value value="0x0" name="A5XX_CCU_CACHE_SIZE_FULL"/>
+	<value value="0x1" name="A5XX_CCU_CACHE_SIZE_HALF"/>
+	<value value="0x2" name="A5XX_CCU_CACHE_SIZE_QUARTER"/>
 </enum>
 
 <enum name="a5xx_vtx_fmt" prefix="chipset">

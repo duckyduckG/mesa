@@ -61,10 +61,10 @@ fd5_ccu_cntl_gmem(const struct fd_screen *screen)
    case 505:
    case 506:
    case 510:
-      size = CCU_CACHE_SIZE_FULL;
+      size = A5XX_CCU_CACHE_SIZE_FULL;
       break;
    default:
-      size = CCU_CACHE_SIZE_QUARTER;
+      size = A5XX_CCU_CACHE_SIZE_QUARTER;
       break;
    }
 
