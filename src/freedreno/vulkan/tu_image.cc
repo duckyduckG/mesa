@@ -642,6 +642,14 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
       force_linear_tile = true;
    }
 
+   /* A5xx storage image writes (STIB / A5XX_SSBO_0/1) only support linear
+    * layout; force linear tiling so imageStore and sampled reads agree.
+    */
+   if (device->physical_device->info->chip == 5 &&
+       (pCreateInfo->usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
+      force_linear_tile = true;
+   }
+
    if (force_linear_tile ||
        !ubwc_possible(device, image->vk.format, pCreateInfo->imageType,
                       pCreateInfo->flags, pCreateInfo->usage,
