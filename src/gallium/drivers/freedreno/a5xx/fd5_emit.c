@@ -364,20 +364,33 @@ emit_textures(struct fd_context *ctx, struct fd_ringbuffer *ring,
             tex->textures[i] ? fd5_pipe_sampler_view(tex->textures[i])
                              : &dummy_view;
          enum a5xx_tile_mode tile_mode = TILE5_LINEAR;
+         struct fd_resource *rsc = NULL;
+         bool ubwc = false;
+         unsigned lvl = 0;
 
-         if (view->base.texture)
-            tile_mode = fd_resource(view->base.texture)->layout.tile_mode;
+         if (view->base.texture) {
+            rsc = fd_resource(view->base.texture);
+            if (view->base.format == PIPE_FORMAT_X32_S8X24_UINT)
+               rsc = rsc->stencil;
+            tile_mode = rsc->layout.tile_mode;
+            if (view->base.target != PIPE_BUFFER) {
+               lvl = fd_sampler_first_level(&view->base);
+               ubwc = fd_resource_ubwc_enabled(rsc, lvl);
+            }
+         }
 
          OUT_RING(ring,
                   view->texconst0 | A5XX_TEX_CONST_0_TILE_MODE(tile_mode));
          OUT_RING(ring, view->texconst1);
          OUT_RING(ring, view->texconst2);
-         OUT_RING(ring, view->texconst3);
-         if (view->base.texture) {
-            struct fd_resource *rsc = fd_resource(view->base.texture);
-            if (view->base.format == PIPE_FORMAT_X32_S8X24_UINT)
-               rsc = rsc->stencil;
-            OUT_RELOC(ring, rsc->bo, view->offset,
+         OUT_RING(ring, view->texconst3 |
+                           COND(ubwc, A5XX_TEX_CONST_3_FLAG |
+                                      A5XX_TEX_CONST_3_TILE_ALL));
+         if (rsc) {
+            uint32_t offset = ubwc
+               ? fd_resource_ubwc_offset(rsc, lvl, view->base.u.tex.first_layer)
+               : view->offset;
+            OUT_RELOC(ring, rsc->bo, offset,
                       (uint64_t)view->texconst5 << 32, 0);
          } else {
             OUT_RING(ring, 0x00000000);

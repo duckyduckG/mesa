@@ -767,8 +767,21 @@ fd_gmem_render_tiles(struct fd_batch *batch)
       trace_framebuffer_state(&batch->trace, batch->gmem, pfb);
    }
 
+   bool fd5_has_ubwc_cbuf = false;
+   if (is_a5xx(ctx->screen)) {
+      for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+         struct pipe_surface *psurf = &pfb->cbufs[i];
+         if (psurf->texture &&
+             fd_resource_ubwc_enabled(fd_resource(psurf->texture), psurf->level)) {
+            fd5_has_ubwc_cbuf = true;
+            break;
+         }
+      }
+   }
+
    if (ctx->emit_sysmem_prep && !sysmem) {
-      if (fd_autotune_use_bypass(&ctx->autotune, batch) && !FD_DBG(GMEM)) {
+      if (fd_autotune_use_bypass(&ctx->autotune, batch) &&
+          !FD_DBG(GMEM) && !fd5_has_ubwc_cbuf) {
          sysmem = true;
       }
 

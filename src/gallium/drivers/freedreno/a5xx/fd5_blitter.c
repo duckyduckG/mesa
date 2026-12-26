@@ -186,6 +186,11 @@ can_do_blit(const struct pipe_blit_info *info)
    if (info->dst.box.depth != info->src.box.depth)
       return false;
 
+   /* Fall back to u_blitter (3D tex + GMEM resolve) for UBWC resources. */
+   if (fd_resource(info->src.resource)->layout.ubwc ||
+       fd_resource(info->dst.resource)->layout.ubwc)
+      return false;
+
    if (!ok_format(info->dst.format))
       return false;
 

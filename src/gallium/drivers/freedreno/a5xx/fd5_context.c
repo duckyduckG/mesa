@@ -18,6 +18,7 @@
 #include "fd5_program.h"
 #include "fd5_query.h"
 #include "fd5_rasterizer.h"
+#include "fd5_resource.h"
 #include "fd5_texture.h"
 #include "fd5_zsa.h"
 
@@ -73,6 +74,9 @@ fd5_context_create(struct pipe_screen *pscreen, void *priv,
    fd5_texture_init(pctx);
    fd5_prog_init(pctx);
    fd5_emit_init(pctx);
+
+   fd5_ctx->base.clear_ubwc = fd5_clear_ubwc;
+   fd5_ctx->base.validate_format = fd5_validate_format;
 
    if (!FD_DBG(NOBLIT))
       fd5_ctx->base.blit = fd5_blitter_blit;

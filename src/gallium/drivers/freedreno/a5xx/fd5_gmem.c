@@ -101,14 +101,21 @@ emit_mrt(struct fd_ringbuffer *ring, unsigned nr_bufs,
                         COND(uint, A5XX_SP_FS_MRT_REG_COLOR_UINT) |
                         COND(srgb, A5XX_SP_FS_MRT_REG_COLOR_SRGB));
 
-      /* when we support UBWC, these would be the system memory
-       * addr/pitch/etc:
-       */
       OUT_PKT4(ring, REG_A5XX_RB_MRT_FLAG_BUFFER(i), 4);
-      OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_LO */
-      OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_HI */
-      OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_PITCH(0));
-      OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(0));
+      if (!gmem && rsc && fd_resource_ubwc_enabled(rsc, bufs[i].level)) {
+         uint32_t flag_offset =
+            fd_resource_ubwc_offset(rsc, bufs[i].level, bufs[i].first_layer);
+         uint32_t flag_pitch = fdl_ubwc_pitch(&rsc->layout, bufs[i].level);
+         OUT_RELOC(ring, rsc->bo, flag_offset, 0, 0);
+         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_PITCH(flag_pitch));
+         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(
+                           rsc->layout.ubwc_layer_size));
+      } else {
+         OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_LO */
+         OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_HI */
+         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_PITCH(0));
+         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(0));
+      }
    }
 }
 
@@ -521,6 +528,15 @@ emit_mem2gmem_surf(struct fd_batch *batch, uint32_t base,
       buf = BLIT_MRT0;
    }
 
+   bool is_color = (buf >= BLIT_MRT0) && (buf < BLIT_ZS);
+   bool ubwc = is_color && fd_resource_ubwc_enabled(rsc, psurf->level);
+
+   OUT_PKT4(ring, REG_A5XX_RB_RENDER_CNTL, 1);
+   OUT_RING(ring, 0x00000008 |
+                     COND(ubwc,
+                          A5XX_RB_RENDER_CNTL_FLAG_MRTS(1u << (buf - BLIT_MRT0)) |
+                          A5XX_RB_RENDER_CNTL_FLAG_MRTS2(1u << (buf - BLIT_MRT0))));
+
    stride = gmem->bin_w << fdl_cpp_shift(&rsc->layout);
    size = stride * gmem->bin_h;
 
@@ -628,17 +644,30 @@ emit_gmem2mem_surf(struct fd_batch *batch, uint32_t base,
 
    assert(psurf->first_layer == psurf->last_layer);
 
+   bool is_color = (buf >= BLIT_MRT0) && (buf < BLIT_ZS);
+   bool ubwc = is_color && fd_resource_ubwc_enabled(rsc, psurf->level);
+
    OUT_PKT4(ring, REG_A5XX_RB_BLIT_FLAG_DST, 4);
-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_LO */
-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_HI */
-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_PITCH */
-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_ARRAY_PITCH */
+   if (ubwc) {
+      uint32_t flag_offset =
+         fd_resource_ubwc_offset(rsc, psurf->level, psurf->first_layer);
+      uint32_t flag_pitch = fdl_ubwc_pitch(&rsc->layout, psurf->level);
+      OUT_RELOC(ring, rsc->bo, flag_offset, 0, 0); /* RB_BLIT_FLAG_DST_LO/HI */
+      OUT_RING(ring, A5XX_RB_BLIT_FLAG_DST_PITCH(flag_pitch));
+      OUT_RING(ring,
+               A5XX_RB_BLIT_FLAG_DST_ARRAY_PITCH(rsc->layout.ubwc_layer_size));
+   } else {
+      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_LO */
+      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_HI */
+      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_PITCH */
+      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_ARRAY_PITCH */
+   }
 
    tiled = fd_resource_tile_mode(psurf->texture, psurf->level);
 
    OUT_PKT4(ring, REG_A5XX_RB_RESOLVE_CNTL_3, 5);
-   OUT_RING(ring, 0x00000004 | /* XXX RB_RESOLVE_CNTL_3 */
-                     COND(tiled, A5XX_RB_RESOLVE_CNTL_3_TILED));
+   OUT_RING(ring, ubwc ? 0xf : (0x00000004 | /* XXX RB_RESOLVE_CNTL_3 */
+                                COND(tiled, A5XX_RB_RESOLVE_CNTL_3_TILED)));
    OUT_RELOC(ring, rsc->bo, offset, 0, 0); /* RB_BLIT_DST_LO/HI */
    OUT_RING(ring, A5XX_RB_BLIT_DST_PITCH(pitch));
    OUT_RING(ring, A5XX_RB_BLIT_DST_ARRAY_PITCH(fd_resource_layer_stride(rsc, psurf->level)));

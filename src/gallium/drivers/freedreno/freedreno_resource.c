@@ -28,6 +28,7 @@
 #include "freedreno_resource.h"
 #include "freedreno_screen.h"
 #include "freedreno_util.h"
+#include "a5xx/fd5_resource.h"
 
 #include <errno.h>
 #include "drm-uapi/drm_fourcc.h"
@@ -1312,7 +1313,8 @@ get_best_layout(struct fd_screen *screen,
       return FD_LAYOUT_LINEAR;
    }
 
-   bool ubwc_ok = is_a6xx(screen) && !screen->info->props.is_a702;
+   bool ubwc_ok = (is_a6xx(screen) && !screen->info->props.is_a702) ||
+                  (is_a5xx(screen) && fd5_can_do_ubwc(tmpl));
    if (FD_DBG(NOUBWC))
       ubwc_ok = false;
 
