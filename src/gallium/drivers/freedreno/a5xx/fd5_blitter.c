@@ -658,10 +658,12 @@ fd5_blitter_blit(struct fd_context *ctx,
 unsigned
 fd5_tile_mode(const struct pipe_resource *tmpl)
 {
-   /* basically just has to be a format we can blit, so uploads/downloads
-    * via linear staging buffer works:
+   /* Adreno a5xx ignores COLOR_SWAP on TILE5_3 GMEM resolves/writes (always
+    * storing WZYX), while TPL1 still applies pipe_format swizzles when
+    * sampling. Keep non-WZYX formats (e.g. BGRA8/BGRX8) linear so render
+    * targets and FBOs preserve exact R/B channel ordering.
     */
-   if (ok_format(tmpl->format))
+   if (ok_format(tmpl->format) && fd5_pipe2swap(tmpl->format) == WZYX)
       return TILE5_3;
 
    return TILE5_LINEAR;
