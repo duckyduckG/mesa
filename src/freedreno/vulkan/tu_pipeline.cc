@@ -2443,10 +2443,16 @@ tu_emit_program_state(struct tu_cs *sub_cs,
 
    prog->vs_state = draw_states[MESA_SHADER_VERTEX];
 
-  /* Don't use the binning pass variant when GS is present because we don't
-   * support compiling correct binning pass variants with GS.
-   */
-   if (variants[MESA_SHADER_GEOMETRY]) {
+   /* Don't use the binning pass variant when GS is present because we don't
+    * support compiling correct binning pass variants with GS.
+    *
+    * On A5xx, tu5_emit_vs_state() only updates SP_VS_OBJ_START and VFD state,
+    * while tu5_emit_program_config() emits HLSQ_VS_CNTL/CONSTLEN/INSTRLEN,
+    * SP_VS_CTRL_REG0, and the I-RAM preload for the full VS. Reusing vs_state
+    * avoids executing a binning VS binary against full-VS metadata/I-RAM and
+    * avoids clobbering VPC with the empty binning VPC state.
+    */
+   if (variants[MESA_SHADER_GEOMETRY] || CHIP == A5XX) {
       prog->vs_binning_state = prog->vs_state;
    } else {
       prog->vs_binning_state =

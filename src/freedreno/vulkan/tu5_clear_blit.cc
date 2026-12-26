@@ -804,9 +804,11 @@ tu5_clear_sysmem_attachments(struct tu_cmd_buffer *cmd,
       }
    }
 
+   tu5_cond_exec_start(cs, global_iova(cmd, a5xx_not_binning));
    tu5_r3d_clear_rects(cmd, cs, clear_rts, clear_components, clear_value,
                        z_clear, z_clear_val, s_clear, s_clear_val,
                        rect_count, rects);
+   tu5_cond_exec_end(cs);
 }
 
 static enum pipe_format

@@ -113,6 +113,7 @@ struct tu_cs
    const char *name;
 
    struct tu_device *device;
+   struct tu_cmd_buffer *cmd;
    enum tu_cs_mode mode;
    bool writeable;
    uint32_t next_bo_size;

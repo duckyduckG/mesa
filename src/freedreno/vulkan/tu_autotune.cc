@@ -302,11 +302,9 @@ tu_autotune::get_env_config()
       }
    });
 
-   algorithm algo = device->physical_device->info->chip == 5
-                       ? algorithm::PREFER_SYSMEM
-                       : (device->physical_device->info->chip == 6
-                             ? algorithm::PROFILED
-                             : algorithm::DEFAULT);
+   algorithm algo = device->physical_device->info->chip <= 6
+                       ? algorithm::PROFILED
+                       : algorithm::DEFAULT;
    std::string_view algo_strv;
 
    if (algo_env_str)

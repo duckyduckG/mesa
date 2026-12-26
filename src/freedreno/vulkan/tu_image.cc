@@ -804,6 +804,9 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
     */
    bool force_ubwc = false;
    if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED) {
+      if (device->physical_device->info->chip == 5 &&
+          (pCreateInfo->usage & VK_IMAGE_USAGE_STORAGE_BIT))
+         return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);
       force_linear_tile = false;
       tile_mode = TILE6_3;
       ubwc_enabled = true;

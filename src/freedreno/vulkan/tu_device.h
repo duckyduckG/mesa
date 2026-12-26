@@ -248,10 +248,11 @@ struct tu6_global
    volatile uint32_t vtx_stats_query_not_running;
 
    /* A5xx runtime render-mode flags updated via CP_MEM_WRITE and tested by
-    * CP_COND_EXEC inside draw_cs when choosing GMEM vs sysmem execution.
+    * CP_COND_EXEC inside draw_cs when choosing GMEM vs sysmem vs binning execution.
     */
    uint32_t a5xx_gmem_mode;
    uint32_t a5xx_sysmem_mode;
+   uint32_t a5xx_not_binning;
 
    /* A fence with a monotonically increasing value that is
     * incremented by the GPU on each submission that includes
@@ -457,6 +458,10 @@ struct tu_device
 
    struct tu_bo *vis_stream_bo;
    mtx_t vis_stream_mtx;
+
+   /* A5xx per-device VSC binning buffers (allocated lazily under mutex). */
+   struct tu_bo *vsc_pipe_bos[16];
+   struct tu_bo *vsc_size_bo;
 
    struct util_dynarray dynamic_rendering_pending;
    VkCommandPool dynamic_rendering_pool;

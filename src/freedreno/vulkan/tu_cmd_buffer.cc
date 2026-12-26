@@ -301,6 +301,8 @@ template <chip CHIP>
 static void
 tu_emit_vsc(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
 {
+   if constexpr (CHIP == A5XX)
+      return;
    if (CHIP == A6XX) {
       tu_cs_emit_pkt4(cs, REG_A6XX_VSC_SIZE_BASE, 2);
       tu_emit_vis_stream_patchpoint(cmd, cs, cmd->vsc_draw_strm_size_offset);
@@ -1397,7 +1399,8 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
 
    if (id == TU_DRAW_STATE_DESC_SETS_LOAD ||
        (cs->device->physical_device->info->chip == 5 &&
-        (id == TU_DRAW_STATE_CONST || id == TU_DRAW_STATE_DESC_SETS)) ||
+        !(enable_mask & CP_SET_DRAW_STATE__0_DISABLE) &&
+        state.size && state.iova) ||
        id == TU_DRAW_STATE_VS ||
        id == TU_DRAW_STATE_VS_BINNING ||
        id == TU_DRAW_STATE_HS ||
@@ -1408,10 +1411,79 @@ tu_cs_emit_draw_state(struct tu_cs *cs, uint32_t id, struct tu_draw_state state)
        state.writeable)
       enable_mask |= CP_SET_DRAW_STATE__0_DIRTY;
 
-   tu_cs_emit(cs, CP_SET_DRAW_STATE__0_COUNT(state.size) |
-                  enable_mask |
-                  CP_SET_DRAW_STATE__0_GROUP_ID(id) |
-                  COND(!state.size || !state.iova, CP_SET_DRAW_STATE__0_DISABLE));
+   uint32_t draw_state_dword = CP_SET_DRAW_STATE__0_COUNT(state.size) |
+                               enable_mask |
+                               CP_SET_DRAW_STATE__0_GROUP_ID(id) |
+                               COND(!state.size || !state.iova, CP_SET_DRAW_STATE__0_DISABLE);
+   if (cs->device->physical_device->info->chip == 5 && cs->cmd && cs == &cs->cmd->draw_cs) {
+      struct tu_cmd_buffer *cmd = cs->cmd;
+      bool valid = state.size && state.iova;
+      if (id == TU_DRAW_STATE_FS) {
+         struct tu_a5xx_draw_state_patch patch = {
+            .dword = cs->cur,
+            .gmem_dword = draw_state_dword,
+            .binning_dword = draw_state_dword | CP_SET_DRAW_STATE__0_DISABLE,
+         };
+         util_dynarray_append(&cmd->a5xx_fs_patchpoints, patch);
+      } else if (id == TU_DRAW_STATE_VS) {
+         struct tu_a5xx_draw_state_patch patch = {
+            .dword = cs->cur,
+            .gmem_dword = draw_state_dword,
+            .binning_dword = draw_state_dword,
+         };
+         cmd->a5xx_last_vs_patch =
+            util_dynarray_num_elements(&cmd->a5xx_fs_patchpoints,
+                                       struct tu_a5xx_draw_state_patch);
+         util_dynarray_append(&cmd->a5xx_fs_patchpoints, patch);
+      } else if (id == TU_DRAW_STATE_VS_BINNING) {
+         if (valid) {
+            uint32_t enabled_dword = draw_state_dword & ~CP_SET_DRAW_STATE__0_DISABLE;
+            struct tu_a5xx_draw_state_patch patch = {
+               .dword = cs->cur,
+               .gmem_dword = enabled_dword | CP_SET_DRAW_STATE__0_DISABLE,
+               .binning_dword = enabled_dword,
+            };
+            util_dynarray_append(&cmd->a5xx_fs_patchpoints, patch);
+            if (cmd->a5xx_last_vs_patch >= 0) {
+               struct tu_a5xx_draw_state_patch *vs_patch =
+                  util_dynarray_element(&cmd->a5xx_fs_patchpoints,
+                                        struct tu_a5xx_draw_state_patch,
+                                        cmd->a5xx_last_vs_patch);
+               vs_patch->binning_dword |= CP_SET_DRAW_STATE__0_DISABLE;
+            }
+         }
+         cmd->a5xx_last_vs_patch = -1;
+      } else if (id == TU_DRAW_STATE_GS) {
+         struct tu_a5xx_draw_state_patch patch = {
+            .dword = cs->cur,
+            .gmem_dword = draw_state_dword,
+            .binning_dword = draw_state_dword,
+         };
+         cmd->a5xx_last_gs_patch =
+            util_dynarray_num_elements(&cmd->a5xx_fs_patchpoints,
+                                       struct tu_a5xx_draw_state_patch);
+         util_dynarray_append(&cmd->a5xx_fs_patchpoints, patch);
+      } else if (id == TU_DRAW_STATE_GS_BINNING) {
+         if (valid) {
+            uint32_t enabled_dword = draw_state_dword & ~CP_SET_DRAW_STATE__0_DISABLE;
+            struct tu_a5xx_draw_state_patch patch = {
+               .dword = cs->cur,
+               .gmem_dword = enabled_dword | CP_SET_DRAW_STATE__0_DISABLE,
+               .binning_dword = enabled_dword,
+            };
+            util_dynarray_append(&cmd->a5xx_fs_patchpoints, patch);
+            if (cmd->a5xx_last_gs_patch >= 0) {
+               struct tu_a5xx_draw_state_patch *gs_patch =
+                  util_dynarray_element(&cmd->a5xx_fs_patchpoints,
+                                        struct tu_a5xx_draw_state_patch,
+                                        cmd->a5xx_last_gs_patch);
+               gs_patch->binning_dword |= CP_SET_DRAW_STATE__0_DISABLE;
+            }
+         }
+         cmd->a5xx_last_gs_patch = -1;
+      }
+   }
+   tu_cs_emit(cs, draw_state_dword);
    tu_cs_emit_qw(cs, state.iova);
 }
 
@@ -1495,16 +1567,23 @@ tu_vsc_config(struct tu_cmd_buffer *cmd, const struct tu_tiling_config *tiling)
 static bool
 use_hw_binning(struct tu_cmd_buffer *cmd)
 {
-   /* A5xx uses non-binning GMEM passes (no A5xx binning-state masks in
-    * CP_SET_DRAW_STATE, so HW binning would execute/fetch FS state).
-    */
-   if (cmd->device->physical_device->info->chip == 5)
-      return false;
-
    struct tu_framebuffer *fb = cmd->state.framebuffer;
    const struct tu_tiling_config *tiling =
       tu_framebuffer_get_tiling_config(fb, cmd->device, cmd->state.pass, cmd->state.gmem_layout, cmd->state.gmem_layout_divisor);
    const struct tu_vsc_config *vsc = tu_vsc_config(cmd, tiling);
+
+   /* A5xx lacks CP_SET_DRAW_STATE mode masks and uses binning_cs snapshot +
+    * draw-state patching. Mirror fd5_gmem.c pipe-dimension hardware limits;
+    * TU_DEBUG(NOBIN) already disables vsc->binning_useful.
+    */
+   if (cmd->device->physical_device->info->chip == 5) {
+      if (cmd->state.rp.a5xx_disable_hw_binning)
+         return false;
+      if (vsc->pipe0.width * vsc->pipe0.height > 32 ||
+          vsc->pipe0.width > 15 || vsc->pipe0.height > 15)
+         return false;
+      return vsc->binning_possible && vsc->binning_useful;
+   }
 
    /* XFB commands are emitted for BINNING || SYSMEM, which makes it
     * incompatible with non-hw binning GMEM rendering. this is required because
@@ -1623,9 +1702,19 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
       return false;
    }
 
+   /* On A5xx, autotune defaults to PREFER_SYSMEM, so TU_DEBUG(FORCEBIN) alone
+    * would leave most render passes in sysmem instead of exercising HW binning.
+    */
+   if (cmd->device->physical_device->info->chip == 5 &&
+       TU_DEBUG(FORCEBIN) && use_hw_binning(cmd)) {
+      cmd->state.rp.force_render_mode_reason = "TU_DEBUG(FORCEBIN)";
+      return false;
+   }
+
    /* This is a case where it's better to avoid GMEM, too many tiles but no HW binning possible. */
    if (cmd->device->physical_device->info->chip == 5) {
-      if (vsc->tile_count.width * vsc->tile_count.height > 16) {
+      if (vsc->tile_count.width * vsc->tile_count.height > 16 &&
+          !use_hw_binning(cmd)) {
          cmd->state.rp.force_render_mode_reason =
             "Too many tiles for A5XX non-binning GMEM";
          return true;
@@ -1779,7 +1868,9 @@ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
    const struct tu_vsc_config *vsc = tu_vsc_config(cmd, tiling);
    bool hw_binning = use_hw_binning(cmd);
 
-   tu_set_render_mode<CHIP>(cs, { .mode = RM6_BIN_RENDER_START, .uses_gmem = true });
+   if constexpr (CHIP != A5XX) {
+      tu_set_render_mode<CHIP>(cs, { .mode = RM6_BIN_RENDER_START, .uses_gmem = true });
+   }
 
    if (CHIP == A6XX && cmd->device->physical_device->has_preemption) {
       if (cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)
@@ -1879,31 +1970,38 @@ tu6_emit_tile_select(struct tu_cmd_buffer *cmd,
    unsigned slot = ffs(tile->slot_mask) - 1;
 
    if (hw_binning) {
-      bool abs_mask =
-         cmd->device->physical_device->info->props.has_abs_bin_mask;
-      tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+      if constexpr (CHIP == A5XX) {
+         tu5_emit_tile_bin_data(cmd, cs, tile->pipe,
+                                vsc->pipe_sizes[tile->pipe], slot);
+      } else {
+         bool abs_mask =
+            cmd->device->physical_device->info->props.has_abs_bin_mask;
+         tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
 
-      tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
-      tu_cs_emit(cs, 0x0);
+         tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
+         tu_cs_emit(cs, 0x0);
 
-      tu_cs_emit_pkt7(cs, CP_SET_BIN_DATA5_OFFSET, abs_mask ? 5 : 4);
-      /* A702 also sets BIT(0) but that hangchecks */
-      tu_cs_emit(cs, vsc->pipe_sizes[tile->pipe] |
-                     CP_SET_BIN_DATA5_0_VSC_N(slot) |
-                     CP_SET_BIN_DATA5_0_VSC_MASK(tile->slot_mask >> slot) |
-                     COND(abs_mask, CP_SET_BIN_DATA5_0_ABS_MASK(ABS_MASK)));
-      if (abs_mask)
-         tu_cs_emit(cs, tile->slot_mask);
-      tu_cs_emit(cs, tile->pipe * cmd->vsc_draw_strm_pitch);
-      tu_cs_emit(cs, tile->pipe * 4);
-      tu_cs_emit(cs, tile->pipe * cmd->vsc_prim_strm_pitch);
+         tu_cs_emit_pkt7(cs, CP_SET_BIN_DATA5_OFFSET, abs_mask ? 5 : 4);
+         /* A702 also sets BIT(0) but that hangchecks */
+         tu_cs_emit(cs, vsc->pipe_sizes[tile->pipe] |
+                        CP_SET_BIN_DATA5_0_VSC_N(slot) |
+                        CP_SET_BIN_DATA5_0_VSC_MASK(tile->slot_mask >> slot) |
+                        COND(abs_mask, CP_SET_BIN_DATA5_0_ABS_MASK(ABS_MASK)));
+         if (abs_mask)
+            tu_cs_emit(cs, tile->slot_mask);
+         tu_cs_emit(cs, tile->pipe * cmd->vsc_draw_strm_pitch);
+         tu_cs_emit(cs, tile->pipe * 4);
+         tu_cs_emit(cs, tile->pipe * cmd->vsc_prim_strm_pitch);
+      }
    }
 
-   if (util_is_power_of_two_nonzero(tile->slot_mask))
+   if (CHIP != A5XX && util_is_power_of_two_nonzero(tile->slot_mask))
       tu6_emit_cond_for_load_stores<CHIP>(cmd, cs, tile->pipe, slot, hw_binning);
 
-   tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
-   tu_cs_emit(cs, !hw_binning);
+   if (CHIP != A5XX || !hw_binning) {
+      tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
+      tu_cs_emit(cs, !hw_binning);
+   }
 
    if constexpr (CHIP >= A6XX) {
       tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
@@ -2825,6 +2923,10 @@ update_vsc_pipe(struct tu_cmd_buffer *cmd,
                 struct tu_cs *cs,
                 uint32_t num_vsc_pipes)
 {
+   if constexpr (CHIP == A5XX) {
+      tu5_emit_vsc_regs(cmd, cs);
+      return;
+   }
    const struct tu_tiling_config *tiling = cmd->state.tiling;
    const struct tu_vsc_config *vsc = tu_vsc_config(cmd, tiling);
 
@@ -2876,6 +2978,53 @@ emit_vsc_overflow_test(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
    }
 
    tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+}
+
+static void
+tu_patch_a5xx_draw_vismode(struct tu_cmd_buffer *cmd, enum pc_di_vis_cull_mode mode)
+{
+   util_dynarray_foreach (&cmd->a5xx_draw_patchpoints, uint32_t *, dwordp) {
+      uint32_t *dword = *dwordp;
+      *dword = (*dword & ~CP_DRAW_INDX_OFFSET_0_VIS_CULL__MASK) |
+               CP_DRAW_INDX_OFFSET_0_VIS_CULL(mode);
+   }
+}
+
+static void
+tu_patch_a5xx_fs_draw_states(struct tu_cmd_buffer *cmd, bool enable)
+{
+   util_dynarray_foreach (&cmd->a5xx_fs_patchpoints, struct tu_a5xx_draw_state_patch, patch) {
+      *patch->dword = enable ? patch->gmem_dword : patch->binning_dword;
+   }
+}
+
+static VkResult
+tu_cs_snapshot(struct tu_cs *dst, const struct tu_cs *src)
+{
+   assert(dst->mode == TU_CS_MODE_GROW);
+   assert(src->mode == TU_CS_MODE_GROW);
+
+   tu_cs_discard_entries(dst);
+   tu_cs_begin(dst);
+
+   for (uint32_t i = 0; i < src->entry_count; i++) {
+      const struct tu_cs_entry *entry = src->entries + i;
+      uint32_t ndwords = entry->size / sizeof(uint32_t);
+      if (!ndwords)
+         continue;
+
+      VkResult result = tu_cs_reserve_space(dst, ndwords);
+      if (result != VK_SUCCESS)
+         return result;
+
+      const uint8_t *bytes =
+         static_cast<const uint8_t *>(entry->bo->map) + entry->offset;
+      memcpy(dst->cur, bytes, entry->size);
+      dst->cur += ndwords;
+   }
+
+   tu_cs_end(dst);
+   return tu_cs_get_status(dst);
 }
 
 template <chip CHIP>
@@ -2948,71 +3097,96 @@ tu6_emit_binning_pass(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    uint32_t width = fb->width + (fdm_offsets ? tiling->tile0.width : 0);
    uint32_t height = fb->height + (fdm_offsets ? tiling->tile0.height : 0);
 
-   tu6_emit_window_scissor<CHIP>(cs, 0, 0, width - 1, height - 1);
+   if constexpr (CHIP == A5XX) {
+      tu5_emit_binning_pass_regs(cmd, cs, width, height,
+                                 tiling->tile0.width, tiling->tile0.height);
 
-   tu_set_render_mode<CHIP>(cs, {RM6_BIN_VISIBILITY});
+      if (use_cb)
+         trace_start_concurrent_binning_ib(&cmd->trace, cs, cmd);
+      else
+         trace_start_binning_ib(&cmd->trace, cs, cmd);
 
-   tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
-   tu_cs_emit(cs, 0x1);
+      tu_patch_a5xx_draw_vismode(cmd, IGNORE_VISIBILITY);
+      tu_patch_a5xx_fs_draw_states(cmd, false);
+      if (tu_cs_snapshot(&cmd->binning_cs, &cmd->draw_cs) != VK_SUCCESS)
+         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+      tu_cs_emit_call(cs, &cmd->binning_cs);
 
-   tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
-   tu_cs_emit(cs, 0x1);
+      tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
 
-   tu_cs_emit_wfi(cs);
+      if (use_cb)
+         trace_end_concurrent_binning_ib(&cmd->trace, cs);
+      else
+         trace_end_binning_ib(&cmd->trace, cs);
 
-   tu_cs_emit_regs(cs,
-                   A6XX_VFD_RENDER_MODE(.render_mode = BINNING_PASS));
+      tu5_emit_binning_pass_end(cs);
+   } else {
+      tu6_emit_window_scissor<CHIP>(cs, 0, 0, width - 1, height - 1);
 
-   update_vsc_pipe<CHIP>(cmd, cs, phys_dev->info->num_vsc_pipes);
+      tu_set_render_mode<CHIP>(cs, {RM6_BIN_VISIBILITY});
 
-   tu_emit_event_write<CHIP>(cmd, cs, FD_VSC_BINNING_START);
+      tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
+      tu_cs_emit(cs, 0x1);
 
-   tu_cs_emit_regs(cs,
-                   A6XX_RB_WINDOW_OFFSET(.x = 0, .y = 0));
+      tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
+      tu_cs_emit(cs, 0x1);
 
-   tu_cs_emit_regs(cs,
-                   A6XX_TPL1_WINDOW_OFFSET(.x = 0, .y = 0));
+      tu_cs_emit_wfi(cs);
 
-   if (use_cb)
-      trace_start_concurrent_binning_ib(&cmd->trace, cs, cmd);
-   else
-      trace_start_binning_ib(&cmd->trace, cs, cmd);
+      tu_cs_emit_regs(cs,
+                      A6XX_VFD_RENDER_MODE(.render_mode = BINNING_PASS));
 
-   /* emit IB to binning drawcmds: */
-   tu_cs_emit_call(cs, &cmd->draw_cs);
+      update_vsc_pipe<CHIP>(cmd, cs, phys_dev->info->num_vsc_pipes);
 
-   tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
+      tu_emit_event_write<CHIP>(cmd, cs, FD_VSC_BINNING_START);
 
-   if (use_cb)
-      trace_end_concurrent_binning_ib(&cmd->trace, cs);
-   else
-      trace_end_binning_ib(&cmd->trace, cs);
+      tu_cs_emit_regs(cs,
+                      A6XX_RB_WINDOW_OFFSET(.x = 0, .y = 0));
 
-   /* switching from binning pass to GMEM pass will cause a switch from
-    * PROGRAM_BINNING to PROGRAM, which invalidates const state (XS_CONST states)
-    * so make sure these states are re-emitted
-    * (eventually these states shouldn't exist at all with shader prologue)
-    * only VS and GS are invalidated, as FS isn't emitted in binning pass,
-    * and we don't use HW binning when tesselation is used
-    */
-   tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
-   tu_cs_emit(cs, CP_SET_DRAW_STATE__0_COUNT(0) |
-                  CP_SET_DRAW_STATE__0_DISABLE |
-                  CP_SET_DRAW_STATE__0_GROUP_ID(TU_DRAW_STATE_CONST));
-   tu_cs_emit(cs, CP_SET_DRAW_STATE__1_ADDR_LO(0));
-   tu_cs_emit(cs, CP_SET_DRAW_STATE__2_ADDR_HI(0));
+      tu_cs_emit_regs(cs,
+                      A6XX_TPL1_WINDOW_OFFSET(.x = 0, .y = 0));
 
-   if (cmd->fdm_bin_patchpoints.size != 0) {
-      /* TU_DYNAMIC_STATE_RAST has CP_COND_REG_EXEC_0_BINNING when pipeline supports FDM */
+      if (use_cb)
+         trace_start_concurrent_binning_ib(&cmd->trace, cs, cmd);
+      else
+         trace_start_binning_ib(&cmd->trace, cs, cmd);
+
+      /* emit IB to binning drawcmds: */
+      tu_cs_emit_call(cs, &cmd->draw_cs);
+
+      tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
+
+      if (use_cb)
+         trace_end_concurrent_binning_ib(&cmd->trace, cs);
+      else
+         trace_end_binning_ib(&cmd->trace, cs);
+
+      /* switching from binning pass to GMEM pass will cause a switch from
+       * PROGRAM_BINNING to PROGRAM, which invalidates const state (XS_CONST states)
+       * so make sure these states are re-emitted
+       * (eventually these states shouldn't exist at all with shader prologue)
+       * only VS and GS are invalidated, as FS isn't emitted in binning pass,
+       * and we don't use HW binning when tesselation is used
+       */
       tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
       tu_cs_emit(cs, CP_SET_DRAW_STATE__0_COUNT(0) |
-                        CP_SET_DRAW_STATE__0_DISABLE |
-                        CP_SET_DRAW_STATE__0_GROUP_ID(TU_DRAW_STATE_DYNAMIC + TU_DYNAMIC_STATE_RAST));
+                     CP_SET_DRAW_STATE__0_DISABLE |
+                     CP_SET_DRAW_STATE__0_GROUP_ID(TU_DRAW_STATE_CONST));
       tu_cs_emit(cs, CP_SET_DRAW_STATE__1_ADDR_LO(0));
       tu_cs_emit(cs, CP_SET_DRAW_STATE__2_ADDR_HI(0));
-   }
 
-   tu_emit_event_write<CHIP>(cmd, cs, FD_VSC_BINNING_END);
+      if (cmd->fdm_bin_patchpoints.size != 0) {
+         /* TU_DYNAMIC_STATE_RAST has CP_COND_REG_EXEC_0_BINNING when pipeline supports FDM */
+         tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
+         tu_cs_emit(cs, CP_SET_DRAW_STATE__0_COUNT(0) |
+                           CP_SET_DRAW_STATE__0_DISABLE |
+                           CP_SET_DRAW_STATE__0_GROUP_ID(TU_DRAW_STATE_DYNAMIC + TU_DYNAMIC_STATE_RAST));
+         tu_cs_emit(cs, CP_SET_DRAW_STATE__1_ADDR_LO(0));
+         tu_cs_emit(cs, CP_SET_DRAW_STATE__2_ADDR_HI(0));
+      }
+
+      tu_emit_event_write<CHIP>(cmd, cs, FD_VSC_BINNING_END);
+   }
 
    /* This flush is probably required because the VSC, which produces the
     * visibility stream, is a client of UCHE, whereas the CP needs to read the
@@ -3024,17 +3198,21 @@ tu6_emit_binning_pass(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
     */
    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_CLEAN);
 
-   tu_cs_emit_wfi(cs);
+   if constexpr (CHIP == A5XX) {
+      tu5_emit_binning_pass_finalize(cs);
+   } else {
+      tu_cs_emit_wfi(cs);
 
-   tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+      tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
 
-   emit_vsc_overflow_test(cmd, cs);
+      emit_vsc_overflow_test(cmd, cs);
 
-   tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
-   tu_cs_emit(cs, 0x0);
+      tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
+      tu_cs_emit(cs, 0x0);
 
-   tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
-   tu_cs_emit(cs, 0x0);
+      tu_cs_emit_pkt7(cs, CP_SET_MODE, 1);
+      tu_cs_emit(cs, 0x0);
+   }
 
    cmd->device->autotune->end_binning(cs, rp_ctx);
 }
@@ -3608,6 +3786,10 @@ tu6_sysmem_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       tu_cs_emit_qw(cs, global_iova(cmd, a5xx_sysmem_mode));
       tu_cs_emit(cs, 1);
 
+      tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 3);
+      tu_cs_emit_qw(cs, global_iova(cmd, a5xx_not_binning));
+      tu_cs_emit(cs, 1);
+
       tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
       tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
    }
@@ -3870,6 +4052,10 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
       tu_cs_emit_qw(cs, global_iova(cmd, a5xx_sysmem_mode));
       tu_cs_emit(cs, 0);
 
+      tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 3);
+      tu_cs_emit_qw(cs, global_iova(cmd, a5xx_not_binning));
+      tu_cs_emit(cs, 1);
+
       tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
       tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
    }
@@ -3900,21 +4086,43 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
        if (cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT)
          tu_cs_set_writeable(cs, false);
 
-      tu6_emit_bin_size<CHIP>(cs, tiling->tile0.width, tiling->tile0.height,
-                              {
-                                 .render_mode = BINNING_PASS,
-                                 .buffers_location = BUFFERS_IN_GMEM,
-                                 .lrz_feedback_zmode_mask =
-                                    phys_dev->info->props.has_lrz_feedback
-                                       ? LRZ_FEEDBACK_EARLY_Z_LATE_Z
-                                       : LRZ_FEEDBACK_NONE,
-                                 .cons_vis_in_binning = pass->has_fdm &&
-                                    !cmd->device->instance->drirc.misc.disable_conservative_fdm_binning,
-                              });
+      if constexpr (CHIP == A5XX) {
+         tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 3);
+         tu_cs_emit_qw(cs, global_iova(cmd, a5xx_gmem_mode));
+         tu_cs_emit(cs, 0);
+         tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 3);
+         tu_cs_emit_qw(cs, global_iova(cmd, a5xx_not_binning));
+         tu_cs_emit(cs, 0);
+         tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+         tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
 
-      tu6_emit_render_cntl<CHIP>(cmd, cmd->state.subpass, cs, true);
+         tu6_emit_binning_pass<CHIP>(cmd, cs, fdm_offsets, use_cb, rp_ctx);
 
-      tu6_emit_binning_pass<CHIP>(cmd, cs, fdm_offsets, use_cb, rp_ctx);
+         tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 3);
+         tu_cs_emit_qw(cs, global_iova(cmd, a5xx_gmem_mode));
+         tu_cs_emit(cs, 1);
+         tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 3);
+         tu_cs_emit_qw(cs, global_iova(cmd, a5xx_not_binning));
+         tu_cs_emit(cs, 1);
+         tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+         tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+      } else {
+         tu6_emit_bin_size<CHIP>(cs, tiling->tile0.width, tiling->tile0.height,
+                                 {
+                                    .render_mode = BINNING_PASS,
+                                    .buffers_location = BUFFERS_IN_GMEM,
+                                    .lrz_feedback_zmode_mask =
+                                       phys_dev->info->props.has_lrz_feedback
+                                          ? LRZ_FEEDBACK_EARLY_Z_LATE_Z
+                                          : LRZ_FEEDBACK_NONE,
+                                    .cons_vis_in_binning = pass->has_fdm &&
+                                       !cmd->device->instance->drirc.misc.disable_conservative_fdm_binning,
+                                 });
+
+         tu6_emit_render_cntl<CHIP>(cmd, cmd->state.subpass, cs, true);
+
+         tu6_emit_binning_pass<CHIP>(cmd, cs, fdm_offsets, use_cb, rp_ctx);
+      }
 
       /* Enable early return from CP_INDIRECT_BUFFER once the visibility stream
        * is done.  We don't enable this if there are stores in a non-final
@@ -3922,11 +4130,13 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
        * between attachments by storing early, than it is to do IB2 skipping
        * (which has an effect we struggle to even measure).
        */
-      if (pass->allow_ib2_skipping) {
-         tu_cs_emit_pkt7(cs, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
-         tu_cs_emit(cs, 0x1);
-         tu_cs_emit_pkt7(cs, CP_SKIP_IB2_ENABLE_LOCAL, 1);
-         tu_cs_emit(cs, 0x1);
+      if constexpr (CHIP >= A6XX) {
+         if (pass->allow_ib2_skipping) {
+            tu_cs_emit_pkt7(cs, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+            tu_cs_emit(cs, 0x1);
+            tu_cs_emit_pkt7(cs, CP_SKIP_IB2_ENABLE_LOCAL, 1);
+            tu_cs_emit(cs, 0x1);
+         }
       }
    } else {
       if (CHIP >= A6XX && vsc->binning_possible) {
@@ -3938,6 +4148,15 @@ tu6_tile_render_begin(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
          for (int i = 0; i < pipe_count; i++)
             tu_cs_emit(cs, ~0);
       }
+   }
+
+   if constexpr (CHIP == A5XX) {
+      /* Binning pass used binning=true and BINNING render mode; restore GMEM
+       * render control and enter GMEM render mode once before the tile loop
+       * (matching fd5_gmem.c) rather than toggling GMEM/BYPASS per tile.
+       */
+      tu5_emit_render_cntl(cmd, cmd->state.subpass, cs, false, true);
+      tu5_set_render_mode(cs, GMEM);
    }
 
    if (CHIP >= A6XX && vsc->binning_possible) {
@@ -4076,7 +4295,9 @@ tu6_render_tile(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
    tu_clone_trace_range<CHIP>(cmd, cs, &cmd->trace, cmd->trace_renderpass_start, u_trace_end_iterator(&cmd->rp_trace));
    tu_cs_emit_wfi(cs);
 
-   tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
+   if constexpr (CHIP != A5XX) {
+      tu_set_render_mode<CHIP>(cs, {RM6_BIN_RENDER_END});
+   }
 
    tu_cs_sanity_check(cs);
 
@@ -4088,6 +4309,10 @@ static void
 tu6_tile_render_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
                     tu_autotune::rp_ctx_t rp_ctx)
 {
+   if constexpr (CHIP == A5XX) {
+      tu5_set_render_mode(cs, BYPASS);
+   }
+
    tu_cs_emit_call(cs, &cmd->draw_epilogue_cs);
 
    tu_lrz_tiling_end<CHIP>(cmd, cs);
@@ -4230,6 +4455,40 @@ tu_emit_subsampled(struct tu_cmd_buffer *cmd,
    free(dst);
 }
 
+static void
+tu5_log_rp_mode(struct tu_cmd_buffer *cmd,
+                const char *mode,
+                const struct tu_tiling_config *tiling,
+                const struct tu_vsc_config *vsc)
+{
+   static int enabled = -1;
+   static uint32_t counter = 0;
+
+   if (unlikely(enabled < 0))
+      enabled = debug_get_bool_option("TU_A5XX_BIN_LOG", false) ? 1 : 0;
+   if (likely(!enabled))
+      return;
+
+   uint32_t n = counter++;
+   if (n >= 10 && (n % 60) != 0)
+      return;
+
+   const struct tu_framebuffer *fb = cmd->state.framebuffer;
+   mesa_logi("tu5 rp#%u mode=%s fb=%ux%u tile=%ux%u tiles=%ux%u "
+             "pipe0=%ux%u pipes=%ux%u draws=%u binning_ok=%d useful=%d reason=%s",
+             n, mode,
+             fb ? fb->width : 0, fb ? fb->height : 0,
+             tiling ? tiling->tile0.width : 0, tiling ? tiling->tile0.height : 0,
+             vsc ? vsc->tile_count.width : 0, vsc ? vsc->tile_count.height : 0,
+             vsc ? vsc->pipe0.width : 0, vsc ? vsc->pipe0.height : 0,
+             vsc ? vsc->pipe_count.width : 0, vsc ? vsc->pipe_count.height : 0,
+             cmd->state.rp.drawcall_count,
+             vsc ? vsc->binning_possible : 0,
+             vsc ? vsc->binning_useful : 0,
+             cmd->state.rp.force_render_mode_reason
+                ? cmd->state.rp.force_render_mode_reason : "autotune");
+}
+
 template <chip CHIP>
 static void
 tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
@@ -4239,6 +4498,11 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
    const struct tu_tiling_config *tiling = cmd->state.tiling;
    const struct tu_vsc_config *vsc = tu_vsc_config(cmd, tiling);
    const struct tu_image_view *fdm = NULL;
+
+   if constexpr (CHIP == A5XX) {
+      tu5_log_rp_mode(cmd, use_hw_binning(cmd) ? "gmem_hwbin" : "gmem_nobin",
+                      tiling, vsc);
+   }
 
    /* For dynamic rendering, if we have read-only input attachments that are
     * read at any point after an INPUT_ATTACHMENT_READ barrier, we may have to
@@ -4288,6 +4552,13 @@ tu_cmd_render_tiles(struct tu_cmd_buffer *cmd,
    tu_cs_end(&cmd->tile_store_cs);
 
    tu6_tile_render_begin<CHIP>(cmd, &cmd->cs, rp_ctx, fdm_offsets);
+
+   if constexpr (CHIP == A5XX) {
+      if (use_hw_binning(cmd)) {
+         tu_patch_a5xx_draw_vismode(cmd, USE_VISIBILITY);
+         tu_patch_a5xx_fs_draw_states(cmd, true);
+      }
+   }
 
 #ifdef HAVE_PERFETTO
    const unsigned views = tu_fdm_num_layers(cmd);
@@ -4410,6 +4681,13 @@ tu_cmd_render_sysmem(struct tu_cmd_buffer *cmd,
       return;
    }
 
+   if constexpr (CHIP == A5XX) {
+      const struct tu_tiling_config *tiling = cmd->state.tiling;
+      const struct tu_vsc_config *vsc =
+         tiling && tiling->possible ? tu_vsc_config(cmd, tiling) : NULL;
+      tu5_log_rp_mode(cmd, "sysmem", tiling, vsc);
+   }
+
    tu_trace_start_render_pass(cmd);
 
    tu6_sysmem_render_begin<CHIP>(cmd, &cmd->cs, rp_ctx);
@@ -4454,6 +4732,8 @@ static void tu_reset_render_pass(struct tu_cmd_buffer *cmd_buffer)
       rendered */
    tu_cs_discard_entries(&cmd_buffer->draw_cs);
    tu_cs_begin(&cmd_buffer->draw_cs);
+   tu_cs_discard_entries(&cmd_buffer->binning_cs);
+   tu_cs_begin(&cmd_buffer->binning_cs);
    tu_cs_discard_entries(&cmd_buffer->draw_epilogue_cs);
    tu_cs_begin(&cmd_buffer->draw_epilogue_cs);
 
@@ -4473,6 +4753,10 @@ static void tu_reset_render_pass(struct tu_cmd_buffer *cmd_buffer)
 
    /* Patchpoints have been executed */
    util_dynarray_clear(&cmd_buffer->fdm_bin_patchpoints);
+   util_dynarray_clear(&cmd_buffer->a5xx_draw_patchpoints);
+   util_dynarray_clear(&cmd_buffer->a5xx_fs_patchpoints);
+   cmd_buffer->a5xx_last_vs_patch = -1;
+   cmd_buffer->a5xx_last_gs_patch = -1;
    ralloc_free(cmd_buffer->patchpoints_ctx);
    cmd_buffer->patchpoints_ctx = NULL;
 
@@ -4525,6 +4809,7 @@ tu_create_cmd_buffer(struct vk_command_pool *pool,
 
    tu_cs_init(&cmd_buffer->cs, device, TU_CS_MODE_GROW, 4096, "cmd cs");
    tu_cs_init(&cmd_buffer->draw_cs, device, TU_CS_MODE_GROW, 4096, "draw cs");
+   tu_cs_init(&cmd_buffer->binning_cs, device, TU_CS_MODE_GROW, 4096, "binning cs");
    tu_cs_init(&cmd_buffer->tile_store_cs, device, TU_CS_MODE_GROW, 2048, "tile store cs");
    tu_cs_init(&cmd_buffer->draw_epilogue_cs, device, TU_CS_MODE_GROW, 4096, "draw epilogue cs");
    tu_cs_init(&cmd_buffer->sub_cs, device, TU_CS_MODE_SUB_STREAM, 2048, "draw sub cs");
@@ -4532,6 +4817,13 @@ tu_create_cmd_buffer(struct vk_command_pool *pool,
       cmd_buffer->sub_cs.writeable = true;
    tu_cs_init(&cmd_buffer->pre_chain.draw_cs, device, TU_CS_MODE_GROW, 4096, "prechain draw cs");
    tu_cs_init(&cmd_buffer->pre_chain.draw_epilogue_cs, device, TU_CS_MODE_GROW, 4096, "prechain draw epiligoue cs");
+   cmd_buffer->draw_cs.cmd = cmd_buffer;
+   cmd_buffer->draw_epilogue_cs.cmd = cmd_buffer;
+   cmd_buffer->sub_cs.cmd = cmd_buffer;
+   cmd_buffer->pre_chain.draw_cs.cmd = cmd_buffer;
+   cmd_buffer->pre_chain.draw_epilogue_cs.cmd = cmd_buffer;
+   cmd_buffer->a5xx_last_vs_patch = -1;
+   cmd_buffer->a5xx_last_gs_patch = -1;
 
    for (unsigned i = 0; i < MAX_BIND_POINTS; i++)
       cmd_buffer->descriptors[i].push_set.base.type = VK_OBJECT_TYPE_DESCRIPTOR_SET;
@@ -4549,6 +4841,7 @@ tu_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
 
    tu_cs_finish(&cmd_buffer->cs);
    tu_cs_finish(&cmd_buffer->draw_cs);
+   tu_cs_finish(&cmd_buffer->binning_cs);
    tu_cs_finish(&cmd_buffer->tile_store_cs);
    tu_cs_finish(&cmd_buffer->draw_epilogue_cs);
    tu_cs_finish(&cmd_buffer->sub_cs);
@@ -4594,6 +4887,10 @@ tu_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
    ralloc_free(cmd_buffer->pre_chain.patchpoints_ctx);
    util_dynarray_fini(&cmd_buffer->fdm_bin_patchpoints);
    util_dynarray_fini(&cmd_buffer->pre_chain.fdm_bin_patchpoints);
+   util_dynarray_fini(&cmd_buffer->a5xx_draw_patchpoints);
+   util_dynarray_fini(&cmd_buffer->pre_chain.a5xx_draw_patchpoints);
+   util_dynarray_fini(&cmd_buffer->a5xx_fs_patchpoints);
+   util_dynarray_fini(&cmd_buffer->pre_chain.a5xx_fs_patchpoints);
    util_dynarray_fini(&cmd_buffer->vis_stream_patchpoints);
    util_dynarray_fini(&cmd_buffer->cb_control_points);
 
@@ -4640,6 +4937,7 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
 
    tu_cs_reset(&cmd_buffer->cs);
    tu_cs_reset(&cmd_buffer->draw_cs);
+   tu_cs_reset(&cmd_buffer->binning_cs);
    tu_cs_reset(&cmd_buffer->tile_store_cs);
    tu_cs_reset(&cmd_buffer->draw_epilogue_cs);
    tu_cs_reset(&cmd_buffer->sub_cs);
@@ -4701,6 +4999,12 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
    cmd_buffer->pre_chain.patchpoints_ctx = NULL;
    util_dynarray_clear(&cmd_buffer->fdm_bin_patchpoints);
    util_dynarray_clear(&cmd_buffer->pre_chain.fdm_bin_patchpoints);
+   util_dynarray_clear(&cmd_buffer->a5xx_draw_patchpoints);
+   util_dynarray_clear(&cmd_buffer->pre_chain.a5xx_draw_patchpoints);
+   util_dynarray_clear(&cmd_buffer->a5xx_fs_patchpoints);
+   util_dynarray_clear(&cmd_buffer->pre_chain.a5xx_fs_patchpoints);
+   cmd_buffer->a5xx_last_vs_patch = -1;
+   cmd_buffer->a5xx_last_gs_patch = -1;
    util_dynarray_clear(&cmd_buffer->vis_stream_patchpoints);
    util_dynarray_clear(&cmd_buffer->cb_control_points);
 
@@ -6940,6 +7244,10 @@ tu_append_pre_chain(struct tu_cmd_buffer *cmd,
    TU_CALLX(cmd->device, tu_clone_trace)(cmd, &cmd->draw_cs, &cmd->rp_trace, &secondary->pre_chain.rp_trace);
    util_dynarray_append_dynarray(&cmd->fdm_bin_patchpoints,
                                  &secondary->pre_chain.fdm_bin_patchpoints);
+   util_dynarray_append_dynarray(&cmd->a5xx_draw_patchpoints,
+                                 &secondary->pre_chain.a5xx_draw_patchpoints);
+   util_dynarray_append_dynarray(&cmd->a5xx_fs_patchpoints,
+                                 &secondary->pre_chain.a5xx_fs_patchpoints);
 
    cmd->pre_chain.fdm_offset = secondary->pre_chain.fdm_offset;
    if (secondary->pre_chain.fdm_offset) {
@@ -6962,6 +7270,10 @@ tu_append_post_chain(struct tu_cmd_buffer *cmd,
    cmd->state.rp = secondary->state.rp;
    util_dynarray_append_dynarray(&cmd->fdm_bin_patchpoints,
                                  &secondary->fdm_bin_patchpoints);
+   util_dynarray_append_dynarray(&cmd->a5xx_draw_patchpoints,
+                                 &secondary->a5xx_draw_patchpoints);
+   util_dynarray_append_dynarray(&cmd->a5xx_fs_patchpoints,
+                                 &secondary->a5xx_fs_patchpoints);
 }
 
 /* Assuming "secondary" is just a sequence of suspended and resuming passes,
@@ -6982,6 +7294,10 @@ tu_append_pre_post_chain(struct tu_cmd_buffer *cmd,
    TU_CALLX(cmd->device, tu_clone_trace)(cmd, &cmd->draw_cs, &cmd->rp_trace, &secondary->rp_trace);
    util_dynarray_append_dynarray(&cmd->fdm_bin_patchpoints,
                                  &secondary->fdm_bin_patchpoints);
+   util_dynarray_append_dynarray(&cmd->a5xx_draw_patchpoints,
+                                 &secondary->a5xx_draw_patchpoints);
+   util_dynarray_append_dynarray(&cmd->a5xx_fs_patchpoints,
+                                 &secondary->a5xx_fs_patchpoints);
 }
 
 /* Take the current render pass state and save it to "pre_chain" to be
@@ -6998,6 +7314,10 @@ tu_save_pre_chain(struct tu_cmd_buffer *cmd)
    cmd->pre_chain.state = cmd->state.rp;
    util_dynarray_append_dynarray(&cmd->pre_chain.fdm_bin_patchpoints,
                                  &cmd->fdm_bin_patchpoints);
+   util_dynarray_append_dynarray(&cmd->pre_chain.a5xx_draw_patchpoints,
+                                 &cmd->a5xx_draw_patchpoints);
+   util_dynarray_append_dynarray(&cmd->pre_chain.a5xx_fs_patchpoints,
+                                 &cmd->a5xx_fs_patchpoints);
    cmd->pre_chain.patchpoints_ctx = cmd->patchpoints_ctx;
    cmd->patchpoints_ctx = NULL;
 }
@@ -7094,6 +7414,14 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
          TU_CALLX(cmd->device, tu_clone_trace)(cmd, &cmd->draw_cs, &cmd->rp_trace, &secondary->rp_trace);
          util_dynarray_append_dynarray(&cmd->fdm_bin_patchpoints,
                                        &secondary->fdm_bin_patchpoints);
+         if (cmd->device->physical_device->info->chip == 5) {
+            /* tu_cs_snapshot() only copies top-level draw_cs entries and does
+             * not deep-copy secondary IB2s, so in-place patching of secondary
+             * draw_cs would overwrite the binning-pass vismode/FS state before
+             * the GPU executes binning_cs. Disable HW binning for this RP.
+             */
+            cmd->state.rp.a5xx_disable_hw_binning = true;
+         }
       } else {
          struct tu_cs *cs = &cmd->cs;
 
@@ -9698,6 +10026,15 @@ tu_draw_initiator(struct tu_cmd_buffer *cmd, enum pc_di_src_sel src_sel)
 }
 
 
+static void
+tu_emit_draw_initiator(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+                       enum pc_di_src_sel src_sel)
+{
+   if (cmd->device->physical_device->info->chip == 5 && cs == &cmd->draw_cs)
+      util_dynarray_append(&cmd->a5xx_draw_patchpoints, cs->cur);
+   tu_cs_emit(cs, tu_draw_initiator(cmd, src_sel));
+}
+
 static uint32_t
 vs_params_offset(struct tu_cmd_buffer *cmd)
 {
@@ -9920,7 +10257,7 @@ tu_CmdDraw(VkCommandBuffer commandBuffer,
    }
 
    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 3);
-   tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+   tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_AUTO_INDEX);
    tu_cs_emit(cs, instanceCount);
    tu_cs_emit(cs, vertexCount);
 
@@ -9967,7 +10304,7 @@ tu_CmdDrawMultiEXT(VkCommandBuffer commandBuffer,
       }
 
       tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 3);
-      tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+      tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_AUTO_INDEX);
       tu_cs_emit(cs, instanceCount);
       tu_cs_emit(cs, draw->vertexCount);
    }
@@ -10009,7 +10346,7 @@ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
    }
 
    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
-   tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+   tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_DMA);
    tu_cs_emit(cs, instanceCount);
    tu_cs_emit(cs, indexCount);
    tu_cs_emit(cs, firstIndex);
@@ -10061,7 +10398,7 @@ tu_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer,
       }
 
       tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
-      tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+      tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_DMA);
       tu_cs_emit(cs, instanceCount);
       tu_cs_emit(cs, draw->indexCount);
       tu_cs_emit(cs, draw->firstIndex);
@@ -10110,12 +10447,12 @@ tu_CmdDrawIndirect(VkCommandBuffer commandBuffer,
    if constexpr (CHIP == A5XX) {
       for (uint32_t i = 0; i < drawCount; i++) {
          tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT, 3);
-         tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+         tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_AUTO_INDEX);
          tu_cs_emit_qw(cs, vk_buffer_address(&buf->vk, offset + static_cast<uint64_t>(i) * stride));
       }
    } else {
       tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 6);
-      tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+      tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_AUTO_INDEX);
       tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_NORMAL) |
                      A6XX_CP_DRAW_INDIRECT_MULTI_1_DST_OFF(vs_params_offset(cmd)));
       tu_cs_emit(cs, drawCount);
@@ -10149,14 +10486,14 @@ tu_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
    if constexpr (CHIP == A5XX) {
       for (uint32_t i = 0; i < drawCount; i++) {
          tu_cs_emit_pkt7(cs, CP_DRAW_INDX_INDIRECT, 6);
-         tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+         tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_DMA);
          tu_cs_emit_qw(cs, cmd->state.index_va);
          tu_cs_emit(cs, cmd->state.max_index_count);
          tu_cs_emit_qw(cs, vk_buffer_address(&buf->vk, offset + static_cast<uint64_t>(i) * stride));
       }
    } else {
       tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 9);
-      tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+      tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_DMA);
       tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_INDEXED) |
                      A6XX_CP_DRAW_INDIRECT_MULTI_1_DST_OFF(vs_params_offset(cmd)));
       tu_cs_emit(cs, drawCount);
@@ -10197,7 +10534,7 @@ tu_CmdDrawIndirectCount(VkCommandBuffer commandBuffer,
    tu6_draw_common<CHIP>(cmd, cs, false, 0);
 
    tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 8);
-   tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+   tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_AUTO_INDEX);
    tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_INDIRECT_COUNT) |
                   A6XX_CP_DRAW_INDIRECT_MULTI_1_DST_OFF(vs_params_offset(cmd)));
    tu_cs_emit(cs, drawCount);
@@ -10231,7 +10568,7 @@ tu_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
    tu6_draw_common<CHIP>(cmd, cs, true, 0);
 
    tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 11);
-   tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
+   tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_DMA);
    tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_INDIRECT_COUNT_INDEXED) |
                   A6XX_CP_DRAW_INDIRECT_MULTI_1_DST_OFF(vs_params_offset(cmd)));
    tu_cs_emit(cs, drawCount);
@@ -10274,7 +10611,7 @@ tu_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
       tu_cs_emit_regs(cs, A6XX_PC_AUTO_VERTEX_STRIDE(vertexStride));
 
    tu_cs_emit_pkt7(cs, CP_DRAW_AUTO, 6);
-   tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_XFB));
+   tu_emit_draw_initiator(cmd, cs, DI_SRC_SEL_AUTO_XFB);
    if (CHIP >= A7XX) {
       /* On a7xx the counter value and offset are shifted right by 2, so
        * the vertexStride should also be in units of dwords.

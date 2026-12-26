@@ -3557,6 +3557,13 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    if (device->vis_stream_bo)
       tu_bo_finish(device, device->vis_stream_bo);
 
+   for (uint32_t i = 0; i < ARRAY_SIZE(device->vsc_pipe_bos); i++) {
+      if (device->vsc_pipe_bos[i])
+         tu_bo_finish(device, device->vsc_pipe_bos[i]);
+   }
+   if (device->vsc_size_bo)
+      tu_bo_finish(device, device->vsc_size_bo);
+
    if (device->null_accel_struct_bo)
       tu_bo_finish(device, device->null_accel_struct_bo);
 

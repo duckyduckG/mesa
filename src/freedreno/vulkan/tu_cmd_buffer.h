@@ -402,6 +402,11 @@ struct tu_render_pass_state
    const char *force_render_mode_reason;
 
    const char *cb_disable_reason;
+
+   /* Set when an unpatchable secondary command buffer executes inside an A5xx
+    * render pass (e.g. SIMULTANEOUS_USE), disabling HW binning for that RP.
+    */
+   bool a5xx_disable_hw_binning;
 };
 
 /* These are the states of the suspend/resume state machine. In addition to
@@ -718,6 +723,12 @@ struct tu_cb_control_point {
    uint32_t original_value;
 };
 
+struct tu_a5xx_draw_state_patch {
+   uint32_t *dword;
+   uint32_t gmem_dword;
+   uint32_t binning_dword;
+};
+
 struct tu_cmd_buffer
 {
    struct vk_command_buffer vk;
@@ -731,6 +742,10 @@ struct tu_cmd_buffer
 
    void *patchpoints_ctx;
    struct util_dynarray fdm_bin_patchpoints;
+   struct util_dynarray a5xx_draw_patchpoints;
+   struct util_dynarray a5xx_fs_patchpoints;
+   int a5xx_last_vs_patch;
+   int a5xx_last_gs_patch;
 
    struct tu_vis_stream_patchpoint vis_stream_count_patchpoint;
    struct util_dynarray vis_stream_patchpoints;
@@ -776,6 +791,7 @@ struct tu_cmd_buffer
 
    struct tu_cs cs;
    struct tu_cs draw_cs;
+   struct tu_cs binning_cs;
    struct tu_cs tile_store_cs;
    struct tu_cs draw_epilogue_cs;
    struct tu_cs sub_cs;
@@ -801,6 +817,8 @@ struct tu_cmd_buffer
       struct tu_render_pass_state state;
 
       struct util_dynarray fdm_bin_patchpoints;
+      struct util_dynarray a5xx_draw_patchpoints;
+      struct util_dynarray a5xx_fs_patchpoints;
       void *patchpoints_ctx;
    } pre_chain;
 
@@ -1107,6 +1125,30 @@ tu5_emit_cache_invalidate(struct tu_cs *cs);
 
 void
 tu5_emit_lrz_flush(struct tu_cs *cs);
+
+void
+tu5_emit_vsc_regs(struct tu_cmd_buffer *cmd, struct tu_cs *cs);
+
+void
+tu5_emit_binning_pass_regs(struct tu_cmd_buffer *cmd,
+                           struct tu_cs *cs,
+                           uint32_t width,
+                           uint32_t height,
+                           uint32_t tile_w,
+                           uint32_t tile_h);
+
+void
+tu5_emit_binning_pass_end(struct tu_cs *cs);
+
+void
+tu5_emit_binning_pass_finalize(struct tu_cs *cs);
+
+void
+tu5_emit_tile_bin_data(struct tu_cmd_buffer *cmd,
+                       struct tu_cs *cs,
+                       uint32_t pipe,
+                       uint32_t pipe_size,
+                       uint32_t slot);
 
 void
 tu5_emit_rb_ccu_cntl(struct tu_cs *cs,

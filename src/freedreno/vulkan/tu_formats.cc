@@ -449,6 +449,12 @@ tu_GetPhysicalDeviceFormatProperties2(
             mod_props->drmFormatModifierPlaneCount = tu6_plane_count(format);
             mod_props->drmFormatModifierTilingFeatures =
                pFormatProperties->formatProperties.optimalTilingFeatures;
+            /* A5xx storage image writes (STIB) only support linear layout. */
+            if (physical_device->info->chip == 5) {
+               mod_props->drmFormatModifierTilingFeatures &=
+                  ~(VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+                    VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT);
+            }
          }
       }
    }
@@ -480,6 +486,12 @@ tu_GetPhysicalDeviceFormatProperties2(
             mod_props->drmFormatModifierPlaneCount = tu6_plane_count(format);
             mod_props->drmFormatModifierTilingFeatures =
                props3->optimalTilingFeatures;
+            /* A5xx storage image writes (STIB) only support linear layout. */
+            if (physical_device->info->chip == 5) {
+               mod_props->drmFormatModifierTilingFeatures &=
+                  ~(VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
+                    VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT);
+            }
          }
       }
    }

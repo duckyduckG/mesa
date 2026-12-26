@@ -18,6 +18,8 @@
 #include "tu5_formats.h"
 
 #include "common/fd5_hw.h"
+#include "c11/threads.h"
+#include "vk_command_buffer.h"
 
 static enum a4xx_state_block
 tu5_stage2shadersb(mesa_shader_stage stage)
@@ -1115,6 +1117,234 @@ tu5_emit_lrz_flush(struct tu_cs *cs)
 
    tu_cs_emit_pkt4(cs, REG_A5XX_GRAS_LRZ_CNTL, 1);
    tu_cs_emit(cs, 0x00000000);
+}
+
+void
+tu5_emit_vsc_regs(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+{
+   struct tu_device *dev = cmd->device;
+   uint32_t num_pipes = MIN2(dev->physical_device->info->num_vsc_pipes,
+                             ARRAY_SIZE(dev->vsc_pipe_bos));
+
+   mtx_lock(&dev->mutex);
+   for (uint32_t i = 0; i < ARRAY_SIZE(dev->vsc_pipe_bos); i++) {
+      if (!dev->vsc_pipe_bos[i]) {
+         VkResult result = tu_bo_init_new(dev, NULL, &dev->vsc_pipe_bos[i], 0x80000,
+                        static_cast<enum tu_bo_alloc_flags>(
+                           TU_BO_ALLOC_ALLOW_DUMP | TU_BO_ALLOC_INTERNAL_RESOURCE),
+                        "vsc_pipe");
+         if (result != VK_SUCCESS) {
+            mtx_unlock(&dev->mutex);
+            vk_command_buffer_set_error(&cmd->vk, result);
+            return;
+         }
+         if (!dev->vsc_pipe_bos[i]->map) {
+            result = tu_bo_map(dev, dev->vsc_pipe_bos[i], NULL);
+            if (result != VK_SUCCESS) {
+               mtx_unlock(&dev->mutex);
+               vk_command_buffer_set_error(&cmd->vk, result);
+               return;
+            }
+         }
+         memset(dev->vsc_pipe_bos[i]->map, 0, dev->vsc_pipe_bos[i]->size);
+      }
+   }
+   if (!dev->vsc_size_bo) {
+      VkResult result = tu_bo_init_new(dev, NULL, &dev->vsc_size_bo, 0x1000,
+                     static_cast<enum tu_bo_alloc_flags>(
+                        TU_BO_ALLOC_ALLOW_DUMP | TU_BO_ALLOC_INTERNAL_RESOURCE),
+                     "vsc_size");
+      if (result != VK_SUCCESS) {
+         mtx_unlock(&dev->mutex);
+         vk_command_buffer_set_error(&cmd->vk, result);
+         return;
+      }
+      if (!dev->vsc_size_bo->map) {
+         result = tu_bo_map(dev, dev->vsc_size_bo, NULL);
+         if (result != VK_SUCCESS) {
+            mtx_unlock(&dev->mutex);
+            vk_command_buffer_set_error(&cmd->vk, result);
+            return;
+         }
+      }
+      memset(dev->vsc_size_bo->map, 0, dev->vsc_size_bo->size);
+   }
+   mtx_unlock(&dev->mutex);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_VSC_BIN_SIZE, 3);
+   tu_cs_emit(cs, A5XX_VSC_BIN_SIZE_WIDTH(cmd->state.tiling->tile0.width) |
+                  A5XX_VSC_BIN_SIZE_HEIGHT(cmd->state.tiling->tile0.height));
+   tu_cs_emit_qw(cs, dev->vsc_size_bo->iova);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_UNKNOWN_0BC5, 2);
+   tu_cs_emit(cs, 0x00000000);
+   tu_cs_emit(cs, 0x00000000);
+
+   const struct tu_vsc_config *vsc = &cmd->state.tiling->vsc;
+   /* A5xx VSC_PIPE_CONFIG packs W at [20:23] and H at [24:27], unlike A6xx
+    * which uses [20:25] and [26:31], so encode using A5XX_* fields directly.
+    */
+   uint32_t a5xx_pipe_config[16] = {};
+   uint32_t used_pipes = vsc->pipe_count.width * vsc->pipe_count.height;
+   if (vsc->binning_possible && used_pipes <= num_pipes) {
+      uint32_t last_w = (vsc->tile_count.width - 1) % vsc->pipe0.width + 1;
+      uint32_t last_h = (vsc->tile_count.height - 1) % vsc->pipe0.height + 1;
+      for (uint32_t y = 0; y < vsc->pipe_count.height; y++) {
+         for (uint32_t x = 0; x < vsc->pipe_count.width; x++) {
+            uint32_t pipe_x = vsc->pipe0.width * x;
+            uint32_t pipe_y = vsc->pipe0.height * y;
+            uint32_t pipe_w = (x == vsc->pipe_count.width - 1)
+                                 ? last_w : vsc->pipe0.width;
+            uint32_t pipe_h = (y == vsc->pipe_count.height - 1)
+                                 ? last_h : vsc->pipe0.height;
+            uint32_t n = vsc->pipe_count.width * y + x;
+            a5xx_pipe_config[n] = A5XX_VSC_PIPE_CONFIG_REG_X(pipe_x) |
+                                  A5XX_VSC_PIPE_CONFIG_REG_Y(pipe_y) |
+                                  A5XX_VSC_PIPE_CONFIG_REG_W(pipe_w) |
+                                  A5XX_VSC_PIPE_CONFIG_REG_H(pipe_h);
+         }
+      }
+   }
+   tu_cs_emit_pkt4(cs, REG_A5XX_VSC_PIPE_CONFIG_REG(0), 16);
+   for (uint32_t i = 0; i < 16; i++)
+      tu_cs_emit(cs, a5xx_pipe_config[i]);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_VSC_PIPE_DATA_ADDRESS_LO(0), 32);
+   for (uint32_t i = 0; i < 16; i++)
+      tu_cs_emit_qw(cs, dev->vsc_pipe_bos[i]->iova);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_VSC_PIPE_DATA_LENGTH_REG(0), 16);
+   for (uint32_t i = 0; i < 16; i++)
+      tu_cs_emit(cs, dev->vsc_pipe_bos[i]->size - 32);
+}
+
+void
+tu5_emit_binning_pass_regs(struct tu_cmd_buffer *cmd,
+                           struct tu_cs *cs,
+                           uint32_t width,
+                           uint32_t height,
+                           uint32_t tile_w,
+                           uint32_t tile_h)
+{
+   const struct tu_subpass *subpass =
+      cmd->state.pass && cmd->state.pass->subpass_count > 0
+         ? &cmd->state.pass->subpasses[0]
+         : cmd->state.subpass;
+
+   tu5_set_render_mode(cs, BINNING);
+
+   tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
+   tu_cs_emit(cs, 0x1);
+
+   tu5_emit_bin_size(cs, tile_w, tile_h, false);
+   tu5_emit_window_scissor(cs, 0, 0, width - 1, height - 1);
+   tu5_emit_render_cntl(cmd, subpass, cs, true);
+
+   if (subpass) {
+      tu5_emit_zs(cmd, subpass, cs, true);
+      tu5_emit_mrt(cmd, subpass, cs, true);
+      tu5_emit_msaa(cs, subpass->samples, false);
+   }
+
+   tu_cs_emit_wfi(cs);
+
+   tu5_emit_vsc_regs(cmd, cs);
+   tu5_emit_xfb_override(cs, false);
+
+   /* TU_DRAW_STATE_FS is disabled during the binning pass, so initialize
+    * FS/HLSQ/GRAS/RB control registers to safe dummy-FS binning defaults
+    * rather than leaving them uninitialized or stale.
+    */
+   tu_cs_emit_pkt4(cs, REG_A5XX_SP_FS_OBJ_START, 2);
+   tu_cs_emit_qw(cs, 0);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_HLSQ_CONTROL_0_REG, 5);
+   tu_cs_emit(cs, A5XX_HLSQ_CONTROL_0_REG_FSTHREADSIZE(TWO_QUADS) |
+                  A5XX_HLSQ_CONTROL_0_REG_CSTHREADSIZE(TWO_QUADS) |
+                  0x00000880);
+   tu_cs_emit(cs, A5XX_HLSQ_CONTROL_1_REG_PRIMALLOCTHRESHOLD(63));
+   tu_cs_emit(cs, 0xfcfcfcfc);
+   tu_cs_emit(cs, 0xfcfcfcfc);
+   tu_cs_emit(cs, 0xfcfcfcfc);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_GRAS_CNTL, 1);
+   tu_cs_emit(cs, 0x00000000);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_RB_RENDER_CONTROL0, 2);
+   tu_cs_emit(cs, 0x00000000);
+   tu_cs_emit(cs, 0x00000000);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_SP_FS_OUTPUT_REG(0), 8);
+   for (unsigned i = 0; i < 8; i++)
+      tu_cs_emit(cs, A5XX_SP_FS_OUTPUT_REG_REGID(regid(63, 0)));
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_VPC_MODE_CNTL, 1);
+   tu_cs_emit(cs, A5XX_VPC_MODE_CNTL_BINNING_PASS);
+
+   tu_cs_emit_pkt7(cs, CP_EVENT_WRITE, 1);
+   tu_cs_emit(cs, CP_EVENT_WRITE_0_EVENT(VSC_BINNING_START));
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_RB_WINDOW_OFFSET, 1);
+   tu_cs_emit(cs, A5XX_RB_WINDOW_OFFSET_X(0) | A5XX_RB_WINDOW_OFFSET_Y(0));
+}
+
+void
+tu5_emit_binning_pass_end(struct tu_cs *cs)
+{
+   tu_cs_emit_pkt7(cs, CP_EVENT_WRITE, 1);
+   tu_cs_emit(cs, CP_EVENT_WRITE_0_EVENT(VSC_BINNING_END));
+}
+
+void
+tu5_emit_binning_pass_finalize(struct tu_cs *cs)
+{
+   /* Wait for CACHE_FLUSH_TS to finish writing VSC visibility streams and
+    * sizes from UCHE to memory before the tile pass reads them via
+    * CP_SET_BIN_DATA5. Do not emit UCHE_CACHE_INVALIDATE before WFI, as
+    * invalidating UCHE while CACHE_FLUSH_TS is in flight races with the VSC
+    * writeback.
+    */
+   tu_cs_emit_wfi(cs);
+   tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+
+   tu_cs_emit_pkt4(cs, REG_A5XX_VPC_MODE_CNTL, 1);
+   tu_cs_emit(cs, 0x0);
+
+   tu5_emit_xfb_override(cs, true);
+   tu5_emit_lrz_flush(cs);
+
+   /* Reset CP draw-state cache after the binning pass so the tile pass
+    * cannot skip re-applying any group that was disabled or overwritten.
+    */
+   tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
+   tu_cs_emit(cs, CP_SET_DRAW_STATE__0_COUNT(0) |
+                  CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS |
+                  CP_SET_DRAW_STATE__0_GROUP_ID(0));
+   tu_cs_emit(cs, CP_SET_DRAW_STATE__1_ADDR_LO(0));
+   tu_cs_emit(cs, CP_SET_DRAW_STATE__2_ADDR_HI(0));
+}
+
+void
+tu5_emit_tile_bin_data(struct tu_cmd_buffer *cmd,
+                       struct tu_cs *cs,
+                       uint32_t pipe,
+                       uint32_t pipe_size,
+                       uint32_t slot)
+{
+   struct tu_device *dev = cmd->device;
+   struct tu_bo *pipe_bo = pipe < ARRAY_SIZE(dev->vsc_pipe_bos)
+                              ? dev->vsc_pipe_bos[pipe]
+                              : NULL;
+
+   tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+
+   tu_cs_emit_pkt7(cs, CP_SET_VISIBILITY_OVERRIDE, 1);
+   tu_cs_emit(cs, 0x0);
+
+   tu_cs_emit_pkt7(cs, CP_SET_BIN_DATA5, 5);
+   tu_cs_emit(cs, pipe_size | CP_SET_BIN_DATA5_0_VSC_N(slot));
+   tu_cs_emit_qw(cs, pipe_bo ? pipe_bo->iova : 0);
+   tu_cs_emit_qw(cs, dev->vsc_size_bo ? dev->vsc_size_bo->iova + pipe * 4 : 0);
 }
 
 void
