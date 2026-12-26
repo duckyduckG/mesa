@@ -17,25 +17,17 @@
 static bool
 fd5_ok_ubwc_format(enum pipe_format fmt)
 {
+   /* Adreno a5xx UBWC resolve/compression ignores COLOR_SWAP (always WZYX),
+    * while fd5_tex_swiz() still applies pipe_format swizzles when sampling.
+    * Restrict UBWC to WZYX-native formats so swapped formats (BGRA/ARGB/ABGR)
+    * fall back to regular TILE5_3 and preserve exact channel ordering.
+    */
    switch (fmt) {
    case PIPE_FORMAT_R8G8B8A8_UNORM:
    case PIPE_FORMAT_R8G8B8X8_UNORM:
-   case PIPE_FORMAT_B8G8R8A8_UNORM:
-   case PIPE_FORMAT_B8G8R8X8_UNORM:
-   case PIPE_FORMAT_A8B8G8R8_UNORM:
-   case PIPE_FORMAT_X8B8G8R8_UNORM:
-   case PIPE_FORMAT_A8R8G8B8_UNORM:
-   case PIPE_FORMAT_X8R8G8B8_UNORM:
    case PIPE_FORMAT_R8G8B8A8_SRGB:
    case PIPE_FORMAT_R8G8B8X8_SRGB:
-   case PIPE_FORMAT_B8G8R8A8_SRGB:
-   case PIPE_FORMAT_B8G8R8X8_SRGB:
-   case PIPE_FORMAT_A8B8G8R8_SRGB:
-   case PIPE_FORMAT_X8B8G8R8_SRGB:
-   case PIPE_FORMAT_A8R8G8B8_SRGB:
-   case PIPE_FORMAT_X8R8G8B8_SRGB:
    case PIPE_FORMAT_R5G6B5_UNORM:
-   case PIPE_FORMAT_B5G6R5_UNORM:
       return true;
    default:
       return false;
